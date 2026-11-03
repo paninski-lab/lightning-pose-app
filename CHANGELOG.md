@@ -40,6 +40,10 @@ Test: `frame-rate-warning.spec.ts` (names each view and its rate; no warning whe
 * **Developers: the inference-wrapper tests run anywhere and in CI.** (#208, #229) `tests/test_predict_wrapper.py` no longer needs a conda env named `lp`, runs from any directory, and keeps its batch-size cache in its own temp folder (`LITPOSE_PREDICT_BATCH_SIZE_CACHE`), so a real inference run no longer changes its results. Users' cache stays at `/tmp/litpose_predict_batch_size_cache.json`.
   Test: `test_predict_wrapper.py` `test_caching_logic` (writes and reads the cache at the configured path; failed before the change).
 
+* **Development: release descriptions are summaries for users.** `scripts/publish_github_release.sh` now uses `docs/releases/<version>.md` as the GitHub release description instead of copying the CHANGELOG section, and stops if that file is missing. The file is a short, organized summary written in the release PR (see `docs/releases/README.md`; `2.4.4.0.md` holds the summary now on the v2.4.4.0 release). The CHANGELOG stays the full record. `--dry-run` runs the checks and prints the notes without tagging or publishing; on a branch, the branch and clean-tree checks are warnings. The script runs `python3` (or `$PYTHON`), so it no longer stops where only `python3` is on PATH. DEV.md's release steps describe this.
+
+Tests: none automated (shell script). Checked by hand: `--dry-run` on a release branch prints the notes and warns about the branch and uncommitted files, creating no tag or release; with the notes file missing it stops with an error; an unknown option prints the usage.
+
 ### [2.4.4.0] — 2026-11-03
 
 Built for Lightning Pose 2.4.4.

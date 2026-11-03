@@ -69,13 +69,17 @@ The release change removes `.dev0` and renames the changelog heading from `### [
    - In [CHANGELOG.md](CHANGELOG.md), rename `### [X.Y.Z.W.dev0]` to `### [X.Y.Z.W] — YYYY-MM-DD`. If there is no dev heading, add that dated heading at the top.
    - In [README.md](README.md), point **Latest release (PyPI)** at the new dated changelog section. The **Development on `main`** line is updated on the next dev-version bump after the release merges.
    - Describe user-facing and development changes as needed. For each behavior change, name the test that covers it (spec or pytest file, and what it checks).
-3. Land that on **`origin/main`** (PR for version + changelog is typical).
+   - Write the release description in `docs/releases/X.Y.Z.W.md`: a short, organized summary for users, not a copy of the CHANGELOG section. It covers the LP version it's built for and how to update, then the major changes, biggest or most useful first, and links to the CHANGELOG section for details. See [docs/releases/README.md](docs/releases/README.md); `2.4.4.0.md` is the model.
+   - Preview it from the branch with `./scripts/publish_github_release.sh --dry-run`. That runs the checks (branch and sync problems are warnings) and prints the notes, and tags or publishes nothing.
+3. Land that on **`origin/main`** (PR for version + changelog + release notes is typical).
 4. From a **clean** `main` matching `origin/main`:
 
    ```bash
    git checkout main && git pull origin main
    ./scripts/publish_github_release.sh
    ```
+
+   The script uses `docs/releases/X.Y.Z.W.md` as the GitHub release description and stops if that file or the dated CHANGELOG heading is missing. It runs `python3` (Python 3.11+); set `PYTHON` to use another interpreter.
 
 Requires the `gh` CLI, logged in with permission to create releases on this repo.
 
