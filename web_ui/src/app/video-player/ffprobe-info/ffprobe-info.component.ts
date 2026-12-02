@@ -12,6 +12,11 @@ import { PathDisplayComponent } from '../../components/path-display/path-display
 export class FFProbeInfoComponent {
   data = input.required<FFProbeInfo>();
 
+  /** 29.97002997 → "29.97", 30 → "30". */
+  protected formatFps(fps: number): string {
+    return String(parseFloat(fps.toFixed(3)));
+  }
+
   protected formatBytes(bytes: number): string {
     if (bytes === 0) return '0 Bytes';
     const k = 1024;

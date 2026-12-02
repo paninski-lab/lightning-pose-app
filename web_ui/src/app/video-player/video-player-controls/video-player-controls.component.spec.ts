@@ -177,10 +177,14 @@ describe('VideoPlayerControlsComponent', () => {
     expect(state.currentFrameSignal()).toBe(before);
   });
 
-  it('rounds a typed time to 0.01 s and clamps', () => {
+  it('goes to the frame on screen at a typed time, and clamps', () => {
+    // Frame 36 is on screen from 1.200 s until 1.233 s; 1.234 rounds to 1.23.
     commitField(timeInput(), '1.234');
+    expect(state.currentFrameSignal()).toBe(36);
+    expect(timeInput().value).toBe('1.20');
+
+    commitField(timeInput(), '1.24');
     expect(state.currentFrameSignal()).toBe(37);
-    expect(timeInput().value).toBe('1.23');
 
     commitField(timeInput(), '-1');
     expect(state.currentFrameSignal()).toBe(0);

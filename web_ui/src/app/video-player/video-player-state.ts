@@ -15,6 +15,12 @@ import {
   timer,
 } from 'rxjs';
 import { toSignal } from '@angular/core/rxjs-interop';
+import {
+  frameAtTime,
+  frameSeekTime,
+  frameStartTime,
+  lastFrameIndex,
+} from './frame-time';
 
 /** Slowest → fastest. Nothing faster than real time. */
 export const PLAYBACK_RATES = [0.0625, 0.125, 0.25, 0.5, 1] as const;
@@ -52,6 +58,8 @@ export class VideoPlayerState {
 
   // during playback, the animation frame subscription that syncs currentTime.
   private syncSubscription: Subscription | null = null;
+  /** Time playback last published; a different `currentTime` on pause means something else set it. */
+  private lastPlaybackTime: number | null = null;
 
   /** Latest frame requested by step/jump while a video seek is in flight. */
   private pendingFrame: number | null = null;
@@ -63,14 +71,11 @@ export class VideoPlayerState {
     this.isPlayingSignal = toSignal(this.isPlaying, { requireSync: true });
     this.currentTimeSignal = toSignal(this.currentTime, { requireSync: true });
     this.currentFrameSignal = computed(() =>
-      Math.round(this.currentTimeSignal() * this.fps()),
+      frameAtTime(this.currentTimeSignal(), this.fps()),
     );
-    this.lastFrameSignal = computed(() => {
-      const fps = this.fps();
-      const duration = this.duration();
-      if (fps <= 0 || duration <= 0) return 0;
-      return Math.max(0, Math.round(duration * fps) - 1);
-    });
+    this.lastFrameSignal = computed(() =>
+      lastFrameIndex(this.duration(), this.fps()),
+    );
 
     // Setup play, pause, seek handling.
 
@@ -182,8 +187,9 @@ export class VideoPlayerState {
 
   /**
    * Pause and seek to a frame index, clamped to `[0, lastFrame]`.
-   * Videos seek first; `currentTime` (keypoints, frame readout) publishes on
-   * `seeked` so the overlay does not race ahead of the picture.
+   * Videos seek to the middle of the frame first; `currentTime` (keypoints,
+   * frame readout) publishes the frame's start on `seeked` so the overlay
+   * does not race ahead of the picture.
    * Key-hold steps coalesce the next seek target; each completed seek still
    * publishes so keypoints do not lag on an old frame.
    */
@@ -207,7 +213,7 @@ export class VideoPlayerState {
   private beginSeek(el: HTMLVideoElement, frame: number) {
     this.clearSeekWait();
     this.seeking = true;
-    const time = frame / this.fps();
+    const time = frameSeekTime(frame, this.fps());
 
     const finish = () => {
       this.clearSeekWait();
@@ -237,10 +243,8 @@ export class VideoPlayerState {
 
   private commitDisplayedFrame(frame: number) {
     this.pendingFrame = null;
-    const duration = this.duration();
-    const fps = this.fps();
-    const time = fps > 0 ? frame / fps : 0;
-    this.currentTime.next(Math.min(Math.max(time, 0), duration));
+    const time = frameStartTime(frame, this.fps());
+    this.currentTime.next(Math.min(Math.max(time, 0), this.duration()));
   }
 
   private clearSeekWait() {
@@ -269,13 +273,17 @@ export class VideoPlayerState {
 
   private onPlay() {
     // Sync the start timestamp for all video players before playing
+    const frame = this.currentFrameSignal();
     this.videoPlayers.forEach((videoPlayer) => {
       const el = videoPlayer.videoElement?.nativeElement;
       if (el) {
-        el.currentTime = this.currentTime.value;
+        this.showFrame(el, frame);
         el.playbackRate = this.playbackRate();
       }
     });
+    // Until the sync publishes, the time playback started from counts as
+    // its own (a hidden tab may never run requestAnimationFrame).
+    this.lastPlaybackTime = this.currentTime.value;
     // Call play on all video elements.
     // Hope they stay in sync.
     this.videoPlayers.forEach((videoPlayer) => {
@@ -294,23 +302,35 @@ export class VideoPlayerState {
     // A frame-step may already be seeking to a new time; don't yank
     // the videos back to the last displayed timestamp.
     if (this.pendingFrame != null) return;
-    this.videoPlayers.forEach((videoPlayer) => {
-      const el = videoPlayer.videoElement?.nativeElement;
-      if (el) {
-        el.currentTime = this.currentTime.value;
-      }
-    });
+    // Playback can stop anywhere inside a frame. Settle on the frame the
+    // primary video shows and seek every video to its middle, so the
+    // counter, overlay and picture agree (#225). If something else set the
+    // time when it paused (the slider), go there instead.
+    const stoppedByPlayback = this.currentTime.value === this.lastPlaybackTime;
+    this.lastPlaybackTime = null;
+    const time = stoppedByPlayback
+      ? (this.primaryVideo()?.currentTime ?? this.currentTime.value)
+      : this.currentTime.value;
+    this.seekToFrame(frameAtTime(time, this.fps()));
+  }
+
+  /** Seek `el` to the middle of `frame` unless it already shows that frame. */
+  private showFrame(el: HTMLVideoElement, frame: number) {
+    const fps = this.fps();
+    if (frameAtTime(el.currentTime, fps) === frame) return;
+    el.currentTime = frameSeekTime(frame, fps);
   }
 
   private onSeek() {
     // only called while players are paused.
     if (this.seeking || this.pendingFrame != null) return;
 
-    // sync currentTime across all paused elements
+    // show the current frame in all paused elements
+    const frame = this.currentFrameSignal();
     this.videoPlayers.forEach((videoPlayer) => {
       const el = videoPlayer.videoElement?.nativeElement;
       if (!el) return;
-      el.currentTime = this.currentTimeSignal();
+      this.showFrame(el, frame);
     });
   }
 
@@ -328,6 +348,7 @@ export class VideoPlayerState {
       )
       .subscribe((time) => {
         if (time !== null) {
+          this.lastPlaybackTime = time;
           this.currentTime.next(time); // Update BehaviorSubject
         }
       });

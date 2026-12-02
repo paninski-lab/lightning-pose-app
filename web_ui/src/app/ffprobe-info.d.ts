@@ -3,6 +3,7 @@ export interface FFProbeInfo {
   duration: number;
   width: number;
   height: number;
+  /** Exact average frame rate, e.g. 29.97002997 for 30000/1001. */
   fps: number;
   format: string;
   size: number;
