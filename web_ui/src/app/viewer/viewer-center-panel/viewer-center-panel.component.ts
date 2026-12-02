@@ -44,6 +44,7 @@ import {
 } from '../../components/skeleton-overlay/skeleton-validity';
 
 import { ViewerViewOptionsService } from '../viewer-view-options.service';
+import { frameRateMismatchWarning } from './frame-rate-warning';
 import { FFProbeInfoComponent } from '../../video-player/ffprobe-info/ffprobe-info.component';
 import {
   DropdownComponent,
@@ -293,7 +294,6 @@ export class ViewerCenterPanelComponent implements OnChanges {
   }
 
   private checkMetadataConsistency(ffprobeData: Map<string, VideoMetadata>) {
-    const fpsValues = Array.from(ffprobeData.values()).map((m) => m.fps);
     const durationValues = Array.from(ffprobeData.values()).map(
       (m) => m.duration,
     );
@@ -301,15 +301,11 @@ export class ViewerCenterPanelComponent implements OnChanges {
       (m) => !m.is_all_intra,
     );
 
-    if (fpsValues.length > 1) {
-      const firstFps = fpsValues[0];
-      const allMatch = fpsValues.every((fps) => fps === firstFps);
-      if (!allMatch) {
-        this.toastService.showToast({
-          content: 'Warning: Inconsistent video framerate across across views',
-          variant: 'error',
-        });
-      }
+    const fpsWarning = frameRateMismatchWarning(
+      new Map([...ffprobeData].map(([view, m]) => [view, m.fps])),
+    );
+    if (fpsWarning) {
+      this.toastService.showToast({ content: fpsWarning, variant: 'error' });
     }
 
     if (durationValues.length > 1) {

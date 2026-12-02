@@ -10,7 +10,7 @@ import {
 } from '@angular/core';
 import { VideoPlayerState, PLAYBACK_RATE_OPTIONS } from '../video-player-state';
 import { viewerPlaybackActionFromKeyboard } from '../video-player-keyboard';
-import { frameAtTime, frameStartTime } from '../frame-time';
+import { frameAtShownTime, frameStartTime } from '../frame-time';
 import { animationFrameScheduler, BehaviorSubject, throttleTime } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
@@ -235,7 +235,9 @@ export class VideoPlayerControlsComponent {
     const parsed = parseTimeJump(raw);
     if (parsed == null || !this.hasVideo()) return;
     const time = Math.min(Math.max(parsed, 0), this.sliderMax());
-    this.videoPlayerState.seekToFrame(frameAtTime(time, this.fps()));
+    this.videoPlayerState.seekToFrame(
+      frameAtShownTime(time, this.fps(), TIME_DISPLAY_DECIMALS),
+    );
   }
 
   protected onStepFrameClick(event: MouseEvent, direction: -1 | 1) {

@@ -240,6 +240,23 @@ describe('VideoPlayerState', () => {
       expect(el.currentTime * 30).toBeCloseTo(63.5, 6);
     });
 
+    it('play starts every video from the same mid-frame time', () => {
+      const primary = mockVideoPlayer();
+      const secondary = mockVideoPlayer();
+      state.registerVideoPlayer(primary.player);
+      state.registerVideoPlayer(secondary.player);
+      state.currentTime.next(10 / 30);
+      primary.el.currentTime = 10.5 / 30;
+      // Inside frame 10, but not where the primary video is.
+      secondary.el.currentTime = 10 / 30 + 0.001;
+
+      state.isPlaying.next(true);
+      TestBed.tick();
+
+      expect(primary.el.currentTime * 30).toBeCloseTo(10.5, 6);
+      expect(secondary.el.currentTime * 30).toBeCloseTo(10.5, 6);
+    });
+
     it('a slider move that pauses playback goes to the slider frame', () => {
       const { el, player } = mockVideoPlayer();
       state.registerVideoPlayer(player);

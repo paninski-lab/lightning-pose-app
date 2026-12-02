@@ -19,6 +19,26 @@ export function frameAtTime(time: number, fps: number): number {
   return Math.max(0, Math.floor(time * fps + FRAME_START_TOLERANCE));
 }
 
+/**
+ * The frame for a time typed or shown with `decimals` places: the frame whose
+ * start shows as that text, else the frame on screen at `time`. The time
+ * field shows a frame's start rounded (frame 37 at 30 fps is "1.23"), so
+ * committing the shown text must land on the same frame.
+ */
+export function frameAtShownTime(
+  time: number,
+  fps: number,
+  decimals: number,
+): number {
+  const frame = frameAtTime(time, fps);
+  const shown = time.toFixed(decimals);
+  if (frameStartTime(frame, fps).toFixed(decimals) === shown) return frame;
+  if (frameStartTime(frame + 1, fps).toFixed(decimals) === shown) {
+    return frame + 1;
+  }
+  return frame;
+}
+
 /** When `frame` starts. Shown in the time field and slider. */
 export function frameStartTime(frame: number, fps: number): number {
   return fps > 0 ? frame / fps : 0;
@@ -36,4 +56,9 @@ export function frameSeekTime(frame: number, fps: number): number {
 export function lastFrameIndex(duration: number, fps: number): number {
   if (!(fps > 0) || !(duration > 0)) return 0;
   return Math.max(0, Math.round(duration * fps) - 1);
+}
+
+/** A frame rate for display: 29.97002997 → "29.97", 30 → "30". */
+export function formatFps(fps: number): string {
+  return String(parseFloat(fps.toFixed(3)));
 }

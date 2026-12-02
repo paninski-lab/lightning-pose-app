@@ -272,12 +272,13 @@ export class VideoPlayerState {
   }
 
   private onPlay() {
-    // Sync the start timestamp for all video players before playing
-    const frame = this.currentFrameSignal();
+    // Start every video from the same time, the middle of the current frame,
+    // so views play in step. Skip a seek where a video is already there.
+    const start = frameSeekTime(this.currentFrameSignal(), this.fps());
     this.videoPlayers.forEach((videoPlayer) => {
       const el = videoPlayer.videoElement?.nativeElement;
       if (el) {
-        this.showFrame(el, frame);
+        if (Math.abs(el.currentTime - start) > 1e-4) el.currentTime = start;
         el.playbackRate = this.playbackRate();
       }
     });
