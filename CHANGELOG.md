@@ -6,6 +6,16 @@ GitHub Releases use the matching `### [X.Y.Z.W]` section from this file. A `### 
 
 ## 📝 Release Notes
 
+### [2.4.4.1.dev0]
+
+* **Viewer: the frame counter, keypoints and picture agree for 29.97, 23.976 and 59.94 fps videos.** (#222) The app rounded a video's frame rate to a whole number, so a 30000/1001 fps video was treated as 30 fps and the Viewer showed a frame up to a few frames earlier than its counter and overlay (counter 1500 showed frame 1498, 2900 showed 2897). "Add current frame" queued the counter's frame, so it was not the frame on screen either. The frame rate is now exact (`ffprobe` returns 29.97002997…, and the video info shows "29.97 fps"), the Viewer seeks to the middle of a frame, and frame/time conversion lives in one place (`video-player/frame-time.ts`). Stored video info from older versions (`.project-cache/video-probes.json`) is read again once, so a cached rounded rate doesn't keep the problem.
+
+Tests: `tests/routes/test_ffprobe.py` `test_fps_keeps_ntsc_rates_exact`, `test_endpoint_returns_fractional_fps`, `test_probe_cached_before_exact_fps_is_probed_again` (all fail on the old code); `video-player-state.spec.ts` "seeks a 29.97 fps video to the middle of the requested frame", "keeps the video mid-frame after the seek is published" (fail on the old code); `frame-time.spec.ts`. Also checked in the app with all-intra videos at 30, 29.97, 23.976 and 59.94 fps that have the frame number encoded in the picture: jumps, typed times, steps, Home/End, the slider and pauses all showed the counter's frame (103 checks), and "Add current frame" at 1500 on the 29.97 fps video queued the image of frame 1500.
+
+* **Viewer: pausing no longer leaves the counter and keypoints one frame ahead of the picture.** (#225) The frame was the playback time rounded to the nearest frame, so a pause in the second half of a frame counted the next one. The counter now names the frame on screen (frame n is on screen from n/fps until (n+1)/fps), and pausing moves every video to the middle of that frame, so the picture can't disagree with the counter. Typing a time goes to the frame on screen at that time (1.23 s at 30 fps is frame 36, not 37).
+
+Tests: `video-player-state.spec.ts` "counts the frame on screen, not the nearest frame, while playing", "pausing in the second half of a frame keeps counter and picture together" (both fail on the old code), "pausing before the first animation frame keeps the frame playback reached", "a slider move that pauses playback goes to the slider frame"; `video-player-controls.component.spec.ts` "goes to the frame on screen at a typed time, and clamps".
+
 ### [2.4.4.0] — 2026-11-03
 
 Built for Lightning Pose 2.4.4.
