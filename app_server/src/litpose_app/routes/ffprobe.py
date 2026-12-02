@@ -33,7 +33,9 @@ class FFProbeResponse(BaseModel):
     duration: float  # Duration of the video in seconds
     width: int  # Width of the video in pixels
     height: int  # Height of the video in pixels
-    fps: int  # Average frame rate of the video
+    # Exact average frame rate, e.g. 30000/1001 = 29.97002997... Not rounded:
+    # frame <-> time conversion in the Viewer depends on it (#222).
+    fps: float
     format: str  # Format/container of the video
     size: int  # File size in bytes
     codec: str  # Video codec used
@@ -121,7 +123,7 @@ def run_ffprobe(video_path: str) -> dict:
         "duration": 0.0,
         "width": 0,
         "height": 0,
-        "fps": 0,
+        "fps": 0.0,
         "format": "",
         "size": 0,
         "codec": "",
@@ -213,12 +215,12 @@ def run_ffprobe(video_path: str) -> dict:
                     try:
                         num, den = map(int, rate_str.split("/"))
                         if den != 0:  # Avoid division by zero
-                            extracted_info["fps"] = round(num / den)
+                            extracted_info["fps"] = num / den
                     except ValueError:
                         pass
                 else:
                     try:
-                        extracted_info["fps"] = round(float(rate_str))
+                        extracted_info["fps"] = float(rate_str)
                     except ValueError:
                         pass
 

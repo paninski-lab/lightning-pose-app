@@ -143,7 +143,7 @@ describe('VideoPlayerState', () => {
 
     state.stepFrame(1);
     expect(state.currentFrameSignal()).toBe(0);
-    expect(el.currentTime).toBeCloseTo(1 / 30, 6);
+    expect(el.currentTime).toBeCloseTo(1.5 / 30, 6);
 
     el.fireSeeked();
     expect(state.currentFrameSignal()).toBe(1);
@@ -160,10 +160,120 @@ describe('VideoPlayerState', () => {
 
     el.fireSeeked();
     expect(state.currentFrameSignal()).toBe(1);
-    expect(el.currentTime).toBeCloseTo(3 / 30, 6);
+    expect(el.currentTime).toBeCloseTo(3.5 / 30, 6);
 
     el.fireSeeked();
     expect(state.currentFrameSignal()).toBe(3);
+  });
+  describe('frame accuracy (#222, #225)', () => {
+    const NTSC = 30000 / 1001;
+
+    it('seeks a 29.97 fps video to the middle of the requested frame', () => {
+      loadClip(120, NTSC);
+      const { el, player } = mockVideoPlayer();
+      state.registerVideoPlayer(player);
+
+      for (const frame of [1, 100, 1000, 1500, 2900]) {
+        state.seekToFrame(frame);
+        expect(el.currentTime * NTSC).toBeCloseTo(frame + 0.5, 6);
+        el.fireSeeked();
+        expect(state.currentFrameSignal()).toBe(frame);
+      }
+    });
+
+    it('keeps the video mid-frame after the seek is published', () => {
+      loadClip(120, NTSC);
+      const { el, player } = mockVideoPlayer();
+      state.registerVideoPlayer(player);
+
+      state.seekToFrame(1500);
+      el.fireSeeked();
+      TestBed.tick();
+      expect(el.currentTime * NTSC).toBeCloseTo(1500.5, 6);
+      expect(state.currentFrameSignal()).toBe(1500);
+    });
+
+    it('counts the frame on screen, not the nearest frame, while playing', () => {
+      // Frame n is on screen from n / fps until (n + 1) / fps.
+      state.currentTime.next(63.6 / 30);
+      expect(state.currentFrameSignal()).toBe(63);
+      state.currentTime.next(64 / 30);
+      expect(state.currentFrameSignal()).toBe(64);
+      // A time a hair below a frame start (float error) is that frame.
+      state.currentTime.next((1500 * 1001) / 30000 - 1e-9);
+      loadClip(120, NTSC);
+      expect(state.currentFrameSignal()).toBe(1500);
+    });
+
+    it('pausing in the second half of a frame keeps counter and picture together', () => {
+      const { el, player } = mockVideoPlayer();
+      state.registerVideoPlayer(player);
+      state.isPlaying.next(true);
+      TestBed.tick();
+
+      // Playback reaches 2.1171 s: frame 63 of a 30 fps video is on screen.
+      el.currentTime = 2.1171;
+      state.currentTime.next(2.1171);
+      state.isPlaying.next(false);
+      TestBed.tick();
+
+      expect(state.currentFrameSignal()).toBe(63);
+      el.fireSeeked();
+      TestBed.tick();
+      expect(state.currentFrameSignal()).toBe(63);
+      expect(el.currentTime * 30).toBeCloseTo(63.5, 6);
+    });
+
+    it('pausing before the first animation frame keeps the frame playback reached', () => {
+      // A hidden tab can play without ever running requestAnimationFrame.
+      const { el, player } = mockVideoPlayer();
+      state.registerVideoPlayer(player);
+      state.isPlaying.next(true);
+      TestBed.tick();
+      el.currentTime = 2.1171;
+      state.isPlaying.next(false);
+      TestBed.tick();
+      el.fireSeeked();
+      TestBed.tick();
+
+      expect(state.currentFrameSignal()).toBe(63);
+      expect(el.currentTime * 30).toBeCloseTo(63.5, 6);
+    });
+
+    it('play starts every video from the same mid-frame time', () => {
+      const primary = mockVideoPlayer();
+      const secondary = mockVideoPlayer();
+      state.registerVideoPlayer(primary.player);
+      state.registerVideoPlayer(secondary.player);
+      state.currentTime.next(10 / 30);
+      primary.el.currentTime = 10.5 / 30;
+      // Inside frame 10, but not where the primary video is.
+      secondary.el.currentTime = 10 / 30 + 0.001;
+
+      state.isPlaying.next(true);
+      TestBed.tick();
+
+      expect(primary.el.currentTime * 30).toBeCloseTo(10.5, 6);
+      expect(secondary.el.currentTime * 30).toBeCloseTo(10.5, 6);
+    });
+
+    it('a slider move that pauses playback goes to the slider frame', () => {
+      const { el, player } = mockVideoPlayer();
+      state.registerVideoPlayer(player);
+      state.isPlaying.next(true);
+      TestBed.tick();
+      el.currentTime = 2.1171;
+
+      // The slider pauses, then sets the time (VideoPlayerControlsComponent).
+      state.isPlaying.next(false);
+      state.currentTime.next(150 / 30);
+      TestBed.tick();
+      el.fireSeeked();
+      TestBed.tick();
+
+      expect(state.currentFrameSignal()).toBe(150);
+      expect(el.currentTime * 30).toBeCloseTo(150.5, 6);
+    });
   });
 });
 

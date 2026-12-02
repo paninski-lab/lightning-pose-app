@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 import { FFProbeInfo } from '../../ffprobe-info';
+import { formatFps } from '../frame-time';
 import { PathDisplayComponent } from '../../components/path-display/path-display.component';
 
 @Component({
@@ -11,6 +12,8 @@ import { PathDisplayComponent } from '../../components/path-display/path-display
 })
 export class FFProbeInfoComponent {
   data = input.required<FFProbeInfo>();
+
+  protected formatFps = formatFps;
 
   protected formatBytes(bytes: number): string {
     if (bytes === 0) return '0 Bytes';

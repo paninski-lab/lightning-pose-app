@@ -32,7 +32,7 @@
       <tr>
         <td class="font-medium text-base-content/70">FPS</td>
         <td class="font-semibold">
-          {{ data().fps }} fps
+          {{ formatFps(data().fps) }} fps
           @if (data().is_vfr) {
             <span class="badge badge-warning badge-xs font-bold ml-1">VFR</span>
           }

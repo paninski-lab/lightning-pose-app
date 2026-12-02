@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 import { VideoPlayerState, PLAYBACK_RATE_OPTIONS } from '../video-player-state';
 import { viewerPlaybackActionFromKeyboard } from '../video-player-keyboard';
+import { frameAtShownTime, frameStartTime } from '../frame-time';
 import { animationFrameScheduler, BehaviorSubject, throttleTime } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
@@ -117,11 +118,9 @@ export class VideoPlayerControlsComponent {
   }
   protected hasVideo = computed(() => this.duration() > 0);
   /** End of the track is the last real frame, not t === duration. */
-  protected sliderMax = computed(() => {
-    const fps = this.fps();
-    if (fps <= 0) return 0;
-    return this.videoPlayerState.lastFrameSignal() / fps;
-  });
+  protected sliderMax = computed(() =>
+    frameStartTime(this.videoPlayerState.lastFrameSignal(), this.fps()),
+  );
   protected playbackRateLabel = computed(() => {
     const rate = this.playbackRate();
     return (
@@ -150,9 +149,7 @@ export class VideoPlayerControlsComponent {
 
   private applySliderTime(raw: number) {
     this.videoPlayerState.isPlaying.next(false);
-    const fps = this.fps();
-    const maxTime = fps > 0 ? this.videoPlayerState.lastFrameSignal() / fps : 0;
-    const time = Math.min(Math.max(Number(raw) || 0, 0), maxTime);
+    const time = Math.min(Math.max(Number(raw) || 0, 0), this.sliderMax());
     this.videoPlayerState.currentTime.next(time);
   }
 
@@ -238,8 +235,9 @@ export class VideoPlayerControlsComponent {
     const parsed = parseTimeJump(raw);
     if (parsed == null || !this.hasVideo()) return;
     const time = Math.min(Math.max(parsed, 0), this.sliderMax());
-    const fps = this.fps();
-    this.videoPlayerState.seekToFrame(fps > 0 ? Math.round(time * fps) : 0);
+    this.videoPlayerState.seekToFrame(
+      frameAtShownTime(time, this.fps(), TIME_DISPLAY_DECIMALS),
+    );
   }
 
   protected onStepFrameClick(event: MouseEvent, direction: -1 | 1) {

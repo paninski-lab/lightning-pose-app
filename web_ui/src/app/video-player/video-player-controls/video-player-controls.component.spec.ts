@@ -177,16 +177,40 @@ describe('VideoPlayerControlsComponent', () => {
     expect(state.currentFrameSignal()).toBe(before);
   });
 
-  it('rounds a typed time to 0.01 s and clamps', () => {
+  it('goes to the frame that shows a typed time, and clamps', () => {
+    // Frame 37 starts at 1.2333 s and shows as 1.23; 1.234 rounds to 1.23.
     commitField(timeInput(), '1.234');
     expect(state.currentFrameSignal()).toBe(37);
     expect(timeInput().value).toBe('1.23');
+
+    // No frame shows 1.22: frame 36 is on screen then (1.200 to 1.233 s).
+    commitField(timeInput(), '1.22');
+    expect(state.currentFrameSignal()).toBe(36);
 
     commitField(timeInput(), '-1');
     expect(state.currentFrameSignal()).toBe(0);
 
     commitField(timeInput(), '99');
     expect(state.currentFrameSignal()).toBe(299);
+  });
+
+  it('committing the shown time stays on the same frame (30, 29.97, 59.94 fps)', () => {
+    for (const fps of [30, 30000 / 1001, 60000 / 1001]) {
+      state.duration.set(100);
+      state.fps.set(fps);
+      for (let frame = 0; frame < 600; frame += 1) {
+        state.seekToFrame(frame);
+        fixture.detectChanges();
+        const input = timeInput();
+        const shown = input.value;
+        input.dispatchEvent(new FocusEvent('focus'));
+        commitField(input, shown);
+        if (state.currentFrameSignal() !== frame) {
+          fail(`${fps} fps: frame ${frame} shown as ${shown} committed to ${state.currentFrameSignal()}`);
+          return;
+        }
+      }
+    }
   });
 
   it('Escape restores the previous frame readout', () => {
