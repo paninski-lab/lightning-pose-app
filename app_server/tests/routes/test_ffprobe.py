@@ -151,3 +151,108 @@ def test_ffprobe_not_mp4(client: TestClient, register_project):
     )
     assert response.status_code == 403
     assert "Only mp4 files are supported" in response.json()["detail"]
+
+
+def _probe_with_rate(avg_frame_rate: str) -> dict:
+    from litpose_app.routes.ffprobe import run_ffprobe
+
+    metadata = {
+        "format": {"duration": "10.0", "size": "1000", "format_name": "mp4"},
+        "streams": [
+            {
+                "codec_name": "h264",
+                "width": 64,
+                "height": 48,
+                "avg_frame_rate": avg_frame_rate,
+                "r_frame_rate": avg_frame_rate,
+            }
+        ],
+        "frames": [{"pict_type": "I"}],
+    }
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout=json.dumps(metadata))
+        return run_ffprobe("dummy.mp4")
+
+
+def test_fps_keeps_ntsc_rates_exact():
+    """29.97, 23.976 and 59.94 fps are not rounded to whole numbers (#222)."""
+    assert _probe_with_rate("30000/1001")["fps"] == 30000 / 1001
+    assert _probe_with_rate("24000/1001")["fps"] == 24000 / 1001
+    assert _probe_with_rate("60000/1001")["fps"] == 60000 / 1001
+    assert _probe_with_rate("30/1")["fps"] == 30
+    assert _probe_with_rate("0/0")["fps"] == 0
+
+
+def test_endpoint_returns_fractional_fps(client: TestClient, register_project):
+    data_dir = register_project("demo")
+    video = data_dir / "videos" / "ntsc.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"a" * 32)
+    body = {"projectKey": "demo", "path": str(video)}
+    with patch("litpose_app.routes.ffprobe.run_ffprobe") as mock_run:
+        mock_run.return_value = {
+            "file_path": str(video),
+            "duration": 10.0,
+            "width": 64,
+            "height": 48,
+            "fps": 30000 / 1001,
+            "format": "mov,mp4",
+            "size": 32,
+            "codec": "h264",
+            "is_vfr": False,
+            "bitrate_str": "N/A",
+            "dar": "",
+            "sar": "",
+            "color_space": "",
+            "is_all_intra": True,
+        }
+        response = client.post("/app/v0/rpc/ffprobe", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["fps"] == 30000 / 1001
+
+
+def test_probe_cached_before_exact_fps_is_probed_again(
+    client: TestClient, register_project
+):
+    """A probe stored by an older app (fps rounded to 30) is not reused (#222)."""
+    from litpose_app.project_cache import store_video_probe
+
+    data_dir = register_project("demo")
+    video = data_dir / "videos" / "ntsc.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"a" * 32)
+    fresh = {
+        "file_path": str(video),
+        "duration": 10.0,
+        "width": 64,
+        "height": 48,
+        "fps": 30000 / 1001,
+        "format": "mov,mp4",
+        "size": 32,
+        "codec": "h264",
+        "is_vfr": False,
+        "bitrate_str": "N/A",
+        "dar": "",
+        "sar": "",
+        "color_space": "",
+        "is_all_intra": True,
+    }
+    # What 2.4.4.0 stored for this file: the same record, with fps rounded.
+    store_video_probe(data_dir, video, {**fresh, "fps": 30})
+    cache = data_dir / ".project-cache" / "video-probes.json"
+    stored = json.loads(cache.read_text())
+    for record in stored["entries"].values():
+        record.pop("probe_version", None)
+    cache.write_text(json.dumps(stored))
+
+    body = {"projectKey": "demo", "path": str(video)}
+    with patch("litpose_app.routes.ffprobe.run_ffprobe") as mock_run:
+        mock_run.return_value = fresh
+        response = client.post("/app/v0/rpc/ffprobe", json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["fps"] == 30000 / 1001
+        assert mock_run.call_count == 1
+        # The new probe is stored and reused.
+        again = client.post("/app/v0/rpc/ffprobe", json=body)
+        assert again.json()["fps"] == 30000 / 1001
+        assert mock_run.call_count == 1

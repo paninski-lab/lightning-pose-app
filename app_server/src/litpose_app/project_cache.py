@@ -17,6 +17,9 @@ CACHE_DIR_NAME = ".project-cache"
 SCHEMA = 1
 FILE_CHECKS_NAME = "file-checks.json"
 VIDEO_PROBES_NAME = "video-probes.json"
+# Bump when the probe fields change meaning, so older stored probes are re-run.
+# 2: fps is the exact frame rate (29.97...), not rounded to an integer (#222).
+PROBE_VERSION = 2
 SAMPLE_BYTES = 1024 * 1024
 # Recording every prediction file is more work than validating the model again.
 _PRED_FILE_CAP = 200
@@ -301,6 +304,8 @@ def fresh_video_probe(data_dir: Path, path: Path) -> dict | None:
         return None
     if not isinstance(probe, dict):
         return None
+    if record.get("probe_version") != PROBE_VERSION:
+        return None
     if not identity_matches(path, size=size, mtime_ns=mtime_ns, digest=digest, sample=True):
         return None
     return dict(probe)
@@ -325,6 +330,7 @@ def store_video_probe(data_dir: Path, path: Path, probe: dict) -> None:
             "size": st.st_size,
             "mtime_ns": st.st_mtime_ns,
             "sample_sha256": digest,
+            "probe_version": PROBE_VERSION,
             "probe": stored,
         }
         _write(data_dir, VIDEO_PROBES_NAME, {"schema": SCHEMA, "entries": entries})
