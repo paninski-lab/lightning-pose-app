@@ -357,8 +357,9 @@ def test_detector_confidence_per_keypoint_for_the_anchor_warning(client: TestCli
     assert res.status_code == 400
 
 
-def test_suggested_crop_size_from_the_labels_then_from_the_detector(client: TestClient, register_project):
-    """Fixed size suggested from the labeled frames: anchors' mean as centre, every labeled keypoint inside."""
+def test_suggested_crop_size_from_the_labels_then_from_the_detector(client: TestClient, register_project, fake_lp):
+    """Fixed size suggested from the labeled frames, with box centres from LP's box stage (here
+    the stand-in, which centres on the anchors' mean): every labeled keypoint inside."""
     data_dir = single_view_project(register_project)  # 2 frames; keypoints (1,2) (3,4) (5,6) (7,8), +10 in img1
     det = make_model(data_dir, "det", status="TRAINING")
 
@@ -382,7 +383,7 @@ def test_suggested_crop_size_from_the_labels_then_from_the_detector(client: Test
         "nose": 0.0, "l_paw": 1.0, "r_paw": 1.0, "tailbase": 0.0,
     }
 
-    # Trained: centres from its predictions on the labeled frames, low-confidence anchors left out.
+    # Trained: centres from its predictions on the labeled frames, with the threshold handed to LP.
     (det / "train_status.json").write_text('{"status": "COMPLETED"}')
     columns = pd.MultiIndex.from_tuples(
         [("heatmap_tracker", kp, c) for kp in KEYPOINTS for c in ("x", "y", "likelihood")]
@@ -394,10 +395,12 @@ def test_suggested_crop_size_from_the_labels_then_from_the_detector(client: Test
     pd.DataFrame(rows, index=["labeled-data/s1/img0.png", "labeled-data/s1/img1.png"], columns=columns).to_csv(
         det / "predictions.csv"
     )
-    got = suggest()
+    fake_lp.unlink()
+    got = suggest(confidenceThresh=0.3)
     assert got["source"] == "detector"
-    assert got["suggested_crop_size"] == 32
-    assert all(share == 1.0 for share in got["coverage"].values())
+    calls = [json.loads(line) for line in fake_lp.read_text().splitlines()]
+    assert {c["confidence_thresh"] for c in calls} == {0.3}
+    assert [round(c, 6) for row in calls[0]["confidence"] for c in row] == [0.9, 0.1, 0.9, 0.9] + [0.9] * 4
 
 
 def test_model_list_shows_the_coverage_gate(client: TestClient, register_project):

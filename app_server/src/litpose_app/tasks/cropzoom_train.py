@@ -1,8 +1,9 @@
 """Train a crop-and-zoom pose model: make its crops with the detector, then ``litpose train``.
 
-The detector predicts on the labeled frames (``litpose predict``), LPA writes the boxes
-from those predictions with LP's inference rule and the confidence threshold
-(``cropzoom.write_training_boxes``), and ``litpose crop`` crops the labeled frames.
+The detector predicts on the labeled frames (``litpose predict``), LP's inference box
+stage turns those predictions into boxes with the confidence threshold
+(``write_training_boxes``, through ``lp_boxes``), and ``litpose crop`` crops the labeled
+frames. Then it checks how many labels fall inside the crops.
 
 Run by the train scheduler as one process (``python -m litpose_app.tasks.cropzoom_train
 <model_dir> <detector_dir>``), so the scheduler's GPU lock covers the whole chain. Output
@@ -17,10 +18,11 @@ import sys
 from pathlib import Path
 
 import cv2
+import numpy as np
 import pandas as pd
 import yaml
 
-from litpose_app import cropzoom
+from litpose_app import cropzoom, lp_boxes
 from litpose_app.routes.models import TrainStatus
 from litpose_app.train_scheduler import _write_status
 
@@ -46,6 +48,38 @@ def _run_lp(model_dir: Path, cz: cropzoom.CropZoomConfig, cmd: list[str]) -> int
             f"Crop and zoom: `litpose {cmd[1]}` on detector '{cz.detector}' exited {ret}; see the log.",
         )
     return ret
+
+
+def write_training_boxes(
+    preds_csv: Path, bbox_csv: Path, cz: cropzoom.CropZoomConfig, frame_hw: tuple[int, int]
+) -> dict:
+    """Write ``bbox.csv`` for ``litpose crop --bbox_dir`` from the detector's predictions.
+
+    The boxes come from LP's ``KeypointBboxStage`` (``lp_boxes``). The format is
+    create_bbox's: the frame paths as index, then integer ``x,y,h,w``. Returns counts for
+    the log: frames, fallback frames, median and 90th percentile box side.
+    """
+    preds = cropzoom.read_predictions(preds_csv)
+    bodyparts = list(dict.fromkeys(c[1] for c in preds.columns if c[2] == "x"))
+    anchors = cz.anchor_keypoints or bodyparts
+    missing = [kp for kp in anchors if kp not in bodyparts]
+    if missing:
+        raise ValueError(f"the detector's predictions have no keypoint {', '.join(missing)}")
+    scorer = preds.columns[0][0]
+    xy = cropzoom.keypoint_xy(preds, anchors)
+    confidence = preds[[(scorer, kp, "likelihood") for kp in anchors]].to_numpy(dtype=float)
+    boxes, fallback = lp_boxes.anchor_boxes(xy, confidence, anchors, cz, frame_hw)
+    out = pd.DataFrame(boxes, index=pd.Index(list(preds.index)), columns=["x", "y", "h", "w"])
+    tmp = bbox_csv.with_suffix(".csv.tmp")
+    out.to_csv(tmp, lineterminator="\n")
+    os.replace(tmp, bbox_csv)
+    sides = boxes[:, 2] if len(boxes) else np.zeros(1)
+    return {
+        "frames": len(boxes),
+        "fallback": fallback,
+        "median": float(np.median(sides)),
+        "p90": float(np.percentile(sides, 90)),
+    }
 
 
 def _frame_hw(data_dir: Path, preds_csv: Path) -> tuple[int, int]:
@@ -97,13 +131,13 @@ def run(model_dir: Path, det_dir: Path) -> int:
         conf = cropzoom.mean_confidence(cropzoom.read_predictions(preds_csv))
         for warning in cropzoom.low_confidence_warnings(conf, cz.anchor_keypoints, cz.detector):
             print(f"[LPA] Warning: {warning}", flush=True)
-        stats = cropzoom.write_training_boxes(
-            preds_csv, preds_dir / "bbox.csv", cz, lambda: _frame_hw(data_dir, preds_csv)
+        stats = write_training_boxes(
+            preds_csv, preds_dir / "bbox.csv", cz, _frame_hw(data_dir, preds_csv)
         )
         print(
             f"[LPA] {stats['frames']} boxes: median side {stats['median']:.0f} px, 90th percentile "
-            f"{stats['p90']:.0f} px; {stats['fallback']} frames had fewer than "
-            f"{cropzoom.MIN_ANCHORS} usable anchors and reused the previous box.",
+            f"{stats['p90']:.0f} px; {stats['fallback']} frames had too few usable anchors "
+            "and reused the previous box.",
             flush=True,
         )
     except Exception as e:

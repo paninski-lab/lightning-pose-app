@@ -12,18 +12,15 @@ Two LPA files say how to call LP; everything LP needs stays in LP's own files.
 LP writes the crops and the cropped labels into the detector's folder, so one detector
 has one box setting (the second pose model on a detector must use the first one's).
 
-Training boxes come from LPA, not ``litpose create_bbox``: create_bbox uses every anchor
-keypoint however low its confidence, and a non-finite anchor gives a meaningless box.
-``anchor_boxes`` applies the rule of LP's inference stage (``pipelines/stages.py``
-``KeypointBboxStage``, used by ``litpose predict --detector``), so the training crops and
-the inference boxes come from the same rule and the same confidence threshold.
+Training boxes come from LP's inference stage (``lp_boxes``), not ``litpose create_bbox``,
+which has no confidence threshold yet, so the training crops and the inference boxes come
+from the same LP code and the same threshold.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -42,8 +39,6 @@ TRAIN_OVERRIDES = ["eval.predict_vids_after_training=false"]
 
 #: The detector confidence below which an anchor keypoint is left out of the box.
 DEFAULT_CONFIDENCE_THRESH = 0.5
-#: As LP's ``pipelines/stages.py``: a frame with fewer usable anchors reuses the previous box.
-MIN_ANCHORS = 2
 #: An anchor keypoint whose mean detector confidence on the labeled frames is below this
 #: is usually dropped from every box: worth a warning.
 LOW_CONFIDENCE = 0.1
@@ -250,80 +245,6 @@ def crop_prep_commands(det_dir: Path, det_csv: Path, pose_csv: Path) -> tuple[li
     )
 
 
-def anchor_boxes(
-    xy: np.ndarray,
-    confidence: np.ndarray,
-    cz: CropZoomConfig,
-    frame_hw: Callable[[], tuple[int, int]],
-) -> tuple[np.ndarray, int]:
-    """Per-frame boxes ``[x, y, h, w]`` from anchor keypoints, by LP's inference rule.
-
-    The same rule as ``KeypointBboxStage`` in LP's ``pipelines/stages.py`` (what
-    ``litpose predict --detector`` runs), in the same float32 arithmetic: an anchor is
-    usable when its coordinates are finite and (with a threshold above 0) its confidence is
-    at least the threshold. The box is centred on the mean of the usable anchors and is
-    ``crop_ratio`` times their larger span, rounded up to an even number of pixels, or the
-    fixed ``crop_size``. A frame with fewer than ``MIN_ANCHORS`` usable anchors reuses the
-    previous frame's box, or the full frame (``frame_hw()``) when there is none yet.
-
-    Args:
-        xy: (frames, anchors, 2) anchor coordinates.
-        confidence: (frames, anchors) detector confidence.
-
-    Returns:
-        int64 boxes (frames, 4) and the number of frames that used a fallback box.
-    """
-    xy = np.asarray(xy, dtype=np.float32)
-    confidence = np.asarray(confidence, dtype=np.float32)
-    thresh = cz.confidence_thresh
-    usable = np.isfinite(xy).all(axis=2)
-    if thresh > 0:
-        usable &= confidence >= np.float32(thresh)
-    min_anchors = min(MIN_ANCHORS, xy.shape[1])
-    boxes = np.zeros((len(xy), 4), dtype=np.int64)
-    prev: np.ndarray | None = None
-    fallback = 0
-    for i in range(len(xy)):
-        pts = xy[i][usable[i]]
-        if len(pts) < min_anchors:
-            fallback += 1
-            if prev is None:
-                h, w = frame_hw()
-                prev = np.array([0, 0, h, w], dtype=np.int64)
-            boxes[i] = prev
-            continue
-        centroid = pts.sum(axis=0) / np.float32(len(pts))
-        if cz.crop_size is not None:
-            size = cz.crop_size + cz.crop_size % 2
-        else:
-            span = (pts.max(axis=0) - pts.min(axis=0)).max()
-            size = int(np.ceil(span * np.float32(cz.crop_ratio)))
-            size += size % 2
-        topleft = (centroid - np.float32(size // 2)).astype(np.int64)  # truncates toward zero, as LP
-        prev = np.array([topleft[0], topleft[1], size, size], dtype=np.int64)
-        boxes[i] = prev
-    return boxes, fallback
-
-
-def anchor_centres(xy: np.ndarray, confidence: np.ndarray, thresh: float) -> np.ndarray:
-    """Each frame's box centre by the rule of ``anchor_boxes``; NaN before any frame has one."""
-    xy = np.asarray(xy, dtype=np.float32)
-    confidence = np.asarray(confidence, dtype=np.float32)
-    usable = np.isfinite(xy).all(axis=2)
-    if thresh > 0:
-        usable &= confidence >= np.float32(thresh)
-    min_anchors = min(MIN_ANCHORS, xy.shape[1])
-    centres = np.full((len(xy), 2), np.nan, dtype=np.float32)
-    prev = None
-    for i in range(len(xy)):
-        pts = xy[i][usable[i]]
-        if len(pts) >= min_anchors:
-            prev = pts.sum(axis=0) / np.float32(len(pts))
-        if prev is not None:
-            centres[i] = prev
-    return centres
-
-
 def keypoint_xy(df: pd.DataFrame, keypoints: list[str]) -> np.ndarray:
     """(frames, keypoints, 2) x/y of a label or predictions file (NaN where unlabeled)."""
     scorer = df.columns[0][0]
@@ -415,39 +336,6 @@ def low_confidence_warnings(conf: dict[str, float], anchors: list[str], detector
         for kp in (anchors or list(conf))
         if kp in conf and conf[kp] < LOW_CONFIDENCE
     ]
-
-
-def write_training_boxes(
-    preds_csv: Path, bbox_csv: Path, cz: CropZoomConfig, frame_hw: Callable[[], tuple[int, int]]
-) -> dict:
-    """Write ``bbox.csv`` for ``litpose crop --bbox_dir`` from the detector's predictions.
-
-    The format is create_bbox's: the frame paths as index, then integer ``x,y,h,w``.
-    Returns counts for the log: frames, fallback frames, median and 90th percentile box side.
-    """
-    preds = read_predictions(preds_csv)
-    bodyparts = list(dict.fromkeys(c[1] for c in preds.columns if c[2] == "x"))
-    anchors = cz.anchor_keypoints or bodyparts
-    missing = [kp for kp in anchors if kp not in bodyparts]
-    if missing:
-        raise ValueError(f"the detector's predictions have no keypoint {', '.join(missing)}")
-    scorer = preds.columns[0][0]
-    xy = np.stack(
-        [preds[[(scorer, kp, "x"), (scorer, kp, "y")]].to_numpy(dtype=float) for kp in anchors], axis=1
-    )
-    confidence = preds[[(scorer, kp, "likelihood") for kp in anchors]].to_numpy(dtype=float)
-    boxes, fallback = anchor_boxes(xy, confidence, cz, frame_hw)
-    out = pd.DataFrame(boxes, index=pd.Index(list(preds.index)), columns=["x", "y", "h", "w"])
-    tmp = bbox_csv.with_suffix(".csv.tmp")
-    out.to_csv(tmp, lineterminator="\n")
-    os.replace(tmp, bbox_csv)
-    sizes = boxes[:, 2] if len(boxes) else np.zeros(1)
-    return {
-        "frames": len(boxes),
-        "fallback": fallback,
-        "median": float(np.median(sizes)),
-        "p90": float(np.percentile(sizes, 90)),
-    }
 
 
 def train_command(config_path: Path, model_dir: Path, det_dir: Path) -> list[str]:

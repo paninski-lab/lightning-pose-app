@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from litpose_app import cropzoom, deps
+from litpose_app import cropzoom, deps, lp_boxes
 from litpose_app.calibration_paths import project_has_calibrations
 from litpose_app.cropzoom import CropZoomConfig
 from litpose_app.datatypes import Project
@@ -506,9 +506,10 @@ def suggest_crop_size(
 ) -> SuggestCropSizeResponse:
     """A fixed crop size that holds 99% of the labeled frames, and the expected label coverage.
 
-    For each labeled frame the box centre is the mean of the anchors (the detector's
-    predictions with the confidence threshold when it has trained, else the labels);
-    the frame needs twice the largest x/y distance from there to a labeled keypoint.
+    For each labeled frame the box centre is where LP's box stage centres it (on the
+    detector's predictions with the confidence threshold when it has trained, else on the
+    labels); the frame needs twice the largest x/y distance from there to a labeled
+    keypoint. The coverage uses LP's boxes for the chosen setting.
     """
     project: Project = project_info_getter(request.projectKey)
     if project.paths.model_dir is None:
@@ -556,7 +557,11 @@ def suggest_crop_size(
     thresh = request.confidenceThresh if source == "detector" else 0.0
 
     labels_xy = cropzoom.keypoint_xy(labels, keypoints)
-    centres = cropzoom.anchor_centres(anchor_xy, anchor_conf, thresh)
+    try:
+        # Box geometry comes from LP's inference stage, as the training and inference boxes do.
+        centres = lp_boxes.anchor_centres(anchor_xy, anchor_conf, anchors, thresh)
+    except ImportError as e:
+        raise _bad_request(f"Suggesting a crop size needs Lightning Pose installed ({e}).")
     frame_hw = _frame_hw(data_dir, labels)
     suggested = cropzoom.suggest_crop_size(cropzoom.needed_sides(labels_xy, centres), frame_hw)
 
@@ -569,7 +574,7 @@ def suggest_crop_size(
             crop_ratio=None if size is not None else request.cropRatio,
             detector_confidence_thresh=thresh,
         )
-        boxes, _ = cropzoom.anchor_boxes(anchor_xy, anchor_conf, cz, lambda: frame_hw or (10**6, 10**6))
+        boxes, _ = lp_boxes.anchor_boxes(anchor_xy, anchor_conf, anchors, cz, frame_hw or (10**6, 10**6))
         coverage = cropzoom.label_coverage(
             labels, pd.DataFrame(boxes, index=labels.index, columns=["x", "y", "h", "w"])
         )

@@ -1,31 +1,44 @@
-"""Training boxes (``cropzoom.anchor_boxes``) follow LP's inference rule for ``predict --detector``."""
+"""Crop-and-zoom boxes come from LP's own box stage (``lp_boxes``), and LPA's checks on them.
+
+The first tests run LP's ``KeypointBboxStage`` itself, through ``lp_boxes``, and are skipped
+where LP isn't installed (CI). They pin the LP behaviour LPA relies on: the confidence
+threshold, the fallback to the previous box or the full frame, and the box centre.
+"""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from litpose_app.cropzoom import CropZoomConfig, anchor_boxes, low_confidence_warnings
+from litpose_app import lp_boxes
+from litpose_app.cropzoom import CropZoomConfig, low_confidence_warnings
+
+
+@pytest.fixture
+def real_lp():
+    pytest.importorskip("torch")
+    pytest.importorskip("lightning_pose.pipelines.stages")
 
 
 def boxes(xy, conf, frame_hw=(100, 200), **box):
     cz = CropZoomConfig(detector="det", **(box or {"crop_ratio": 2.0}))
-    return anchor_boxes(np.array(xy, dtype=float), np.array(conf, dtype=float), cz, lambda: frame_hw)
+    xy = np.array(xy, dtype=float)
+    anchors = [f"k{i}" for i in range(xy.shape[1])]
+    return lp_boxes.anchor_boxes(xy, np.array(conf, dtype=float), anchors, cz, frame_hw)
 
 
-def test_anchors_below_the_threshold_are_left_out():
+def test_lp_leaves_out_anchors_below_the_threshold(real_lp):
     xy = [[[10, 10], [20, 30], [500, 500]]]
     conf = [[0.9, 0.8, 0.1]]
     got, fallback = boxes(xy, conf, crop_ratio=2.0, detector_confidence_thresh=0.5)
     # centre (15, 20), side 2 * 20 = 40
     assert got.tolist() == [[-5, 0, 40, 40]]
     assert fallback == 0
-    # Without a threshold every anchor counts, as before.
     got, _ = boxes(xy, conf, crop_ratio=2.0)
     assert got[0, 2] == 2 * 490
 
 
-def test_a_frame_with_too_few_anchors_reuses_the_previous_box_or_the_full_frame():
+def test_lp_reuses_the_previous_box_or_the_full_frame_with_too_few_anchors(real_lp):
     xy = [[[10, 10], [20, 30]], [[0, 0], [90, 90]], [[40, 40], [50, 50]], [[0, 0], [1, 1]]]
     conf = [[0.1, 0.9], [0.9, 0.9], [0.9, 0.9], [0.9, np.nan]]
     got, fallback = boxes(xy, conf, crop_ratio=2.0, detector_confidence_thresh=0.5)
@@ -38,10 +51,13 @@ def test_a_frame_with_too_few_anchors_reuses_the_previous_box_or_the_full_frame(
     assert fallback == 2
 
 
-def test_non_finite_anchors_are_left_out_and_fixed_size_is_rounded_up_to_even():
-    got, fallback = boxes([[[10, 10], [np.nan, 5], [20, 20]]], [[0.9, 0.9, 0.9]], crop_size=31)
-    assert got.tolist() == [[-1, -1, 32, 32]]
-    assert fallback == 0
+def test_lp_box_centres_for_the_suggestion(real_lp):
+    xy = np.array([[[10, 10], [20, 30]], [[0, 0], [91, 90]], [[40, 40], [50, 50]]], dtype=float)
+    conf = np.array([[0.1, 0.9], [0.9, 0.9], [0.9, 0.2]])
+    centres = lp_boxes.anchor_centres(xy, conf, ["a", "b"], 0.5)
+    # Frame 0 has no box yet; frame 2 keeps frame 1's centre (45.5 truncated as LP does).
+    assert np.isnan(centres[0]).all()
+    assert centres[1:].tolist() == [[45, 45], [45, 45]]
 
 
 def test_low_confidence_warning_names_only_the_anchors():
@@ -54,39 +70,13 @@ def test_low_confidence_warning_names_only_the_anchors():
     )
 
 
-@pytest.mark.parametrize("thresh", [0.0, 0.5])
-@pytest.mark.parametrize("box", [{"crop_ratio": 2.0}, {"crop_ratio": 3.3}, {"crop_size": 255}])
-def test_training_boxes_match_lp_inference_boxes(thresh, box):
-    """Same detector predictions -> same boxes as LP's KeypointBboxStage (needs LP and torch)."""
-    stages = pytest.importorskip("lightning_pose.pipelines.stages")
-    torch = pytest.importorskip("torch")
-    rng = np.random.default_rng(0)
-    n, k = 400, 4
-    xy = rng.uniform(0, 1120, size=(n, k, 2)).astype(np.float32)
-    conf = rng.uniform(0, 1, size=(n, k)).astype(np.float32)
-    conf[:5] = 0.01  # the first frames have no usable anchors: full frame
-
-    got, fallback = boxes(xy, conf, frame_hw=(1120, 1120), detector_confidence_thresh=thresh, **box)
-
-    stage = stages.KeypointBboxStage(
-        keypoint_names=[f"k{i}" for i in range(k)],
-        crop_ratio=box.get("crop_ratio"),
-        crop_height=box.get("crop_size"),
-        crop_width=box.get("crop_size"),
-        confidence_thresh=thresh,
-    )
-    want = stage(torch.from_numpy(xy), torch.from_numpy(conf), 1120, 1120).numpy().astype(np.int64)
-    np.testing.assert_array_equal(got, want)
-    assert fallback == stage.num_fallback
-
-
-def test_suggested_crop_size_holds_the_99th_percentile_frame_plus_a_margin():
-    from litpose_app.cropzoom import anchor_centres, needed_sides, suggest_crop_size
+def test_suggested_crop_size_holds_the_99th_percentile_frame_plus_a_margin(fake_lp):
+    from litpose_app.cropzoom import needed_sides, suggest_crop_size
 
     # One anchor pair per frame, centred at (100, 100); one labeled keypoint at distance d.
     n = 200
     xy = np.tile(np.array([[[90.0, 100.0], [110.0, 100.0]]]), (n, 1, 1))
-    centres = anchor_centres(xy, np.ones((n, 2)), 0.5)
+    centres = lp_boxes.anchor_centres(xy, np.ones((n, 2)), ["a", "b"], 0.5)
     d = np.arange(1, n + 1, dtype=float)  # needed side 2d: 2 .. 400
     labels = np.stack([np.stack([100 + d, 100 + 0 * d], 1), np.stack([100 + 0 * d, 100 - d / 2], 1)], 1)
     sides = needed_sides(labels, centres)

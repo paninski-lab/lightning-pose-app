@@ -3,6 +3,9 @@
 A fake ``litpose`` on PATH records each call (and the model's status at that moment) and
 writes what LP would: the detector's predictions on a label file after ``predict`` (the
 labels, with confidence from FAKE_LIKELIHOOD), COMPLETED in train_status.json after ``train``.
+The chain's call to LP's box stage goes to the stand-in in fake_lp/ (put first on the chain's
+PYTHONPATH), which logs how it was called; LP's own rule is tested against the real LP in
+test_cropzoom_boxes.py.
 """
 
 from __future__ import annotations
@@ -13,6 +16,8 @@ import stat
 import sys
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pandas as pd
 import pytest
 import yaml
@@ -81,10 +86,21 @@ def fake_litpose(tmp_path, monkeypatch) -> Path:
     log = tmp_path / "litpose_calls.jsonl"
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_LITPOSE_LOG", str(log))
-    # The chain runs as `python -m litpose_app...`; make this checkout importable there.
+    # The chain runs as `python -m litpose_app...`; make this checkout importable there, with
+    # the stand-in for LP's box stage ahead of any installed LP.
     src = str(Path(train_scheduler.__file__).parents[1])
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH")])))
+    fake_lp = str(Path(__file__).parent / "fake_lp")
+    monkeypatch.setenv(
+        "PYTHONPATH", os.pathsep.join(filter(None, [fake_lp, src, os.environ.get("PYTHONPATH")]))
+    )
+    monkeypatch.setenv("FAKE_LP_STAGE_LOG", str(tmp_path / "fake_lp_stage.jsonl"))
     return log
+
+
+def stage_calls(log: Path) -> list[dict]:
+    """How the chain called LP's box stage (the stand-in's log, beside the litpose log)."""
+    path = log.parent / "fake_lp_stage.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
 def calls(log: Path) -> list[dict]:
@@ -107,6 +123,10 @@ def project(tmp_path) -> tuple[Path, Path]:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     write_labels(data_dir / "CollectedData.csv", KEYPOINTS, ["labeled-data/a.png", "labeled-data/b.png"])
+    # The labeled frames, 40 x 60: LP's box stage takes the frame size.
+    (data_dir / "labeled-data").mkdir()
+    for name in ("a.png", "b.png"):
+        cv2.imwrite(str(data_dir / "labeled-data" / name), np.zeros((40, 60, 3), np.uint8))
     model_base = data_dir / "models"
     model_base.mkdir()
     return data_dir, model_base
@@ -235,22 +255,34 @@ def test_failed_crop_step_fails_the_model_without_training(project, fake_litpose
     assert "fake failure" in (pose / "train_stderr.log").read_text()
 
 
-def test_training_boxes_leave_out_anchors_below_the_confidence_threshold(project, fake_litpose, monkeypatch):
-    """The training crops use the threshold that inference passes to LP, and the log warns about the anchor."""
+def test_training_boxes_come_from_lps_box_stage_with_the_cropzoom_settings(project, fake_litpose, monkeypatch):
+    """The chain hands LP's KeypointBboxStage the cropzoom.yaml settings and the detector's
+    predictions with their confidence, and writes the boxes it returns; the log warns about
+    an anchor the detector is unsure of."""
     data_dir, model_base = project
     det = make_model(model_base, data_dir, "det", "COMPLETED")
-    pose = make_pose(model_base, data_dir, crop_ratio=2.0, detector_confidence_thresh=0.5)
-    # tailbase (6+i, 7+i) is far from the others and the detector is unsure of it.
+    pose = make_pose(
+        model_base, data_dir, crop_size=320, detector_confidence_thresh=0.4,
+        anchor_keypoints=["nose", "tailbase"],
+    )
     monkeypatch.setenv("FAKE_LIKELIHOOD", json.dumps({"tailbase": 0.02}))
 
     assert run_to_end(pose, model_base) == 0
 
+    [call] = stage_calls(fake_litpose)
+    assert {k: call[k] for k in ("anchor_keypoints", "crop_ratio", "crop_height", "crop_width", "confidence_thresh")} == {
+        "anchor_keypoints": ["nose", "tailbase"],
+        "crop_ratio": None,
+        "crop_height": 320,
+        "crop_width": 320,
+        "confidence_thresh": 0.4,
+    }
+    np.testing.assert_allclose(call["confidence"], [[0.9, 0.02], [0.9, 0.02]], rtol=1e-6)
+    assert call["frame_hw"] == [40, 60]
+    # The stand-in centres its box on the anchors: nose (i, 1+i), tailbase (6+i, 7+i).
     boxes = pd.read_csv(det / "image_preds" / "CollectedData.csv" / "bbox.csv", index_col=0)
-    # nose (0,1), l_paw (2,3), r_paw (4,5): centre (2,3), side 2 * 4 = 8. With tailbase: 12.
-    assert boxes.loc["labeled-data/a.png"].tolist() == [-2, -1, 8, 8]
-    log = (pose / "train_stdout.log").read_text()
-    assert "mean confidence 0.02 for anchor keypoint tailbase" in log
-    assert "0 frames had fewer than 2 usable anchors" in log
+    assert boxes.loc["labeled-data/a.png"].tolist() == [3 - 160, 4 - 160, 320, 320]
+    assert "mean confidence 0.02 for anchor keypoint tailbase" in (pose / "train_stdout.log").read_text()
 
 
 def test_subset_detector_label_file_is_rewritten_before_it_trains(project, fake_litpose):

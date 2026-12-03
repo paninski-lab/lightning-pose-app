@@ -79,3 +79,28 @@ def register_project(override_config: RootConfig, tmp_path):
         return data_dir
 
     return _register
+
+
+#: A stand-in for torch and LP's box stage (see fake_lp/README.md).
+FAKE_LP_DIR = Path(__file__).parent / "fake_lp"
+
+
+@pytest.fixture
+def fake_lp(monkeypatch, tmp_path) -> Path:
+    """LPA's calls to LP's box stage go to the stand-in; returns the log of those calls."""
+    import importlib.util
+
+    from litpose_app import lp_boxes
+
+    def load(name: str, path: Path):
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    torch = load("fake_lp_torch", FAKE_LP_DIR / "torch" / "__init__.py")
+    stages = load("fake_lp_stages", FAKE_LP_DIR / "lightning_pose" / "pipelines" / "stages.py")
+    monkeypatch.setattr(lp_boxes, "_lp", lambda: (torch, stages.KeypointBboxStage))
+    log = tmp_path / "fake_lp_stage.jsonl"
+    monkeypatch.setenv("FAKE_LP_STAGE_LOG", str(log))
+    return log
