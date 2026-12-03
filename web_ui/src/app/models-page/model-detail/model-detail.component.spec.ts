@@ -115,4 +115,28 @@ describe('ModelDetailComponent', () => {
     const pre = compiled.querySelector('pre.text-xs');
     expect(pre?.textContent).toContain('smooth_param: 0.5');
   });
+
+  it('names the detector of a crop-and-zoom pose model, and why LPA failed it', () => {
+    fixture.componentRef.setInput('selectedModel', {
+      model_relative_path: 'pose',
+      model_kind: 'normal',
+      config: { model: { model_type: 'heatmap', losses_to_use: [] } },
+      cropzoom_config: {
+        detector: 'det',
+        crop_ratio: 2,
+        crop_size: null,
+        anchor_keypoints: [],
+        detector_confidence_thresh: null,
+      },
+      status: {
+        status: 'FAILED',
+        error: "Detector model 'det' was not found (deleted or renamed?).",
+      },
+    });
+    fixture.detectChanges();
+
+    const header = (fixture.nativeElement as HTMLElement).textContent!;
+    expect(header).toContain('Crop and zoom, detector: det');
+    expect(header).toContain("Detector model 'det' was not found");
+  });
 });

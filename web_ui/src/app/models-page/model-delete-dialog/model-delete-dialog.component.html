@@ -11,6 +11,24 @@
       This will permanently delete the model's directory containing its
       configuration, weights, and prediction outputs.
     </p>
+    @if (poseModelsOnIt().length > 0) {
+      <div role="alert" class="alert alert-warning not-prose my-2">
+        <div>
+          <p class="font-semibold">
+            Crop-and-zoom pose models use this model as their detector:
+          </p>
+          <ul class="list-disc ml-5">
+            @for (name of poseModelsOnIt(); track name) {
+              <li><code>{{ name }}</code></li>
+            }
+          </ul>
+          <p>
+            Without it they can no longer run inference or train again, and the
+            crops they trained on (in this folder) are deleted.
+          </p>
+        </div>
+      </div>
+    }
     <div class="flex flex-col gap-2">
       <label class="text-sm" for="delete-model-confirm">
         Type <code>{{ modelRelativePath() }}</code> to confirm permanent

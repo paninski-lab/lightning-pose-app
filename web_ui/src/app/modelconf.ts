@@ -275,11 +275,30 @@ export interface TrainStatus {
     | 'STARTED'
     | 'TRAINING'
     | 'EVALUATING'
+    | 'PREPARING_CROPS'
     | 'COMPLETED'
     | 'FAILED'
     | 'CANCELED'
     | 'PAUSED';
   pid?: number | null;
+  /** Why LPA failed the task (for example its detector was deleted). */
+  error?: string | null;
+}
+
+/** cropzoom.yaml: a pose model trained on crops made by a detector model (single-view). */
+export interface CropZoomConfig {
+  detector: string;
+  crop_ratio: number | null;
+  crop_size: number | null;
+  /** Empty means every detector keypoint. */
+  anchor_keypoints: string[];
+  detector_confidence_thresh: number | null;
+}
+
+/** detector.yaml: a detector trained on some of the project's keypoints. */
+export interface DetectorConfig {
+  keypoints: string[];
+  label_file: string;
 }
 
 export interface EnsembleMember {
@@ -304,7 +323,31 @@ export interface ModelListResponseEntry {
   model_kind: 'normal' | 'eks';
   config?: ModelConfig;
   ensemble_config?: EnsembleConfig;
+  cropzoom_config?: CropZoomConfig | null;
+  detector_config?: DetectorConfig | null;
   status?: TrainStatus;
+}
+
+/**
+ * Whether a model can be a crop-and-zoom detector: a single-view, non-context model
+ * that is not itself on crops, and has not failed (it may still be training).
+ */
+export function canBeDetector(m: ModelListResponseEntry): boolean {
+  if (m.model_kind !== 'normal' || !m.config || m.cropzoom_config) return false;
+  if (typeof m.config.data?.csv_file !== 'string') return false;
+  if ((m.config.model?.model_type ?? '').endsWith('_mhcrnn')) return false;
+  const status = m.status?.status;
+  return status !== 'FAILED' && status !== 'CANCELED';
+}
+
+/** Crop-and-zoom pose models that use the given model as their detector. */
+export function poseModelsOnDetector(
+  models: ModelListResponseEntry[],
+  detectorRelativePath: string,
+): ModelListResponseEntry[] {
+  return models.filter(
+    (m) => m.cropzoom_config?.detector === detectorRelativePath,
+  );
 }
 
 export interface ModelListResponse {

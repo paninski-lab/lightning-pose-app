@@ -29,6 +29,8 @@ import {
 })
 export class ModelDeleteDialogComponent {
   modelRelativePath = input.required<string>();
+  /** Crop-and-zoom pose models that use this model as their detector. */
+  poseModelsOnIt = input<string[]>([]);
   done = output<boolean>();
 
   protected deleteConfirmation = signal('');

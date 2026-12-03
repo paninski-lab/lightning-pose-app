@@ -77,12 +77,19 @@
               · {{ r.skipped_count }} already done (skipped)</span
             >
           }
-          @if (r.runs.length === 0) {
+          @if (r.runs.length === 0 && !r.blocked?.length) {
             <span class="badge badge-success badge-sm ml-2"
               >All up to date</span
             >
           }
         </div>
+        @if (r.blocked?.length) {
+          <ul class="text-sm text-warning mb-4 list-disc ml-5" data-testid="blocked-models">
+            @for (line of r.blocked; track line) {
+              <li>{{ line }}</li>
+            }
+          </ul>
+        }
       } @else if (resolveError()) {
         <p class="text-sm text-warning mb-4">{{ resolveError() }}</p>
       }

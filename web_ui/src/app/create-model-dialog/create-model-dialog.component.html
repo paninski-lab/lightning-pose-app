@@ -144,8 +144,173 @@
                   more memory.
                 </p>
               </fieldset>
-
             </form>
+            @if (!isMultiviewProject()) {
+              <form
+                class="prose px-4"
+                [formGroup]="cropZoomForm"
+                data-testid="crop-and-zoom"
+              >
+                <fieldset class="fieldset my-4">
+                  <h3 class="text-md mt-0!">Crop and zoom</h3>
+                  <p class="m-0!">
+                    For a small animal in a large frame: a detector model finds
+                    the animal, and this model trains on crops around it. At
+                    inference the detector runs first and predictions come back
+                    in full-frame coordinates.
+                  </p>
+                  @if (!cropZoomSupported()) {
+                    <p class="m-0! text-warning">
+                      Crop and zoom needs Lightning Pose 2.4.4 or later (this
+                      machine has {{ lpVersion() }}).
+                    </p>
+                  }
+                  <div>
+                    <p class="m-0!">Detector</p>
+                    <select
+                      class="select w-full"
+                      aria-label="Detector"
+                      formControlName="detector"
+                    >
+                      <option value="">None (train on full frames)</option>
+                      @for (m of detectorOptions(); track m.model_relative_path) {
+                        <option [value]="m.model_relative_path">
+                          {{ m.model_relative_path }}
+                          @if (m.status?.status !== "COMPLETED") {
+                            ({{ m.status?.status?.toLowerCase() }})
+                          }
+                        </option>
+                      }
+                    </select>
+                    <p class="my-0! text-sm opacity-70">
+                      A single-view, non-context model. One still training is
+                      fine: this model waits for it. Crop-and-zoom models are
+                      supervised (no unsupervised losses or context models).
+                    </p>
+                  </div>
+
+                  @if (chosenDetector()) {
+                    @if (boxLockedBy(); as locked) {
+                      <p class="m-0! text-sm" data-testid="box-locked">
+                        <span class="material-icons text-sm! align-middle"
+                          >lock</span
+                        >
+                        Same box as
+                        <code>{{ locked.model_relative_path }}</code>, which
+                        already uses this detector: Lightning Pose keeps one
+                        set of crops in the detector's folder.
+                      </p>
+                    }
+                    <div class="flex gap-4 items-start">
+                      <div class="grow">
+                        <p class="m-0!">Box size</p>
+                        <select
+                          class="select w-full"
+                          aria-label="Box size"
+                          formControlName="boxMode"
+                        >
+                          <option value="ratio">
+                            Ratio of the keypoint spread
+                          </option>
+                          <option value="size">Fixed size in pixels</option>
+                        </select>
+                      </div>
+                      <div class="grow">
+                        @if (isBoxRatio()) {
+                          <p class="m-0!">Ratio</p>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="1.01"
+                            class="input w-full"
+                            aria-label="Crop ratio"
+                            formControlName="cropRatio"
+                          />
+                        } @else {
+                          <p class="m-0!">Pixels (square)</p>
+                          <input
+                            type="number"
+                            step="1"
+                            min="1"
+                            class="input w-full"
+                            aria-label="Crop size"
+                            formControlName="cropSize"
+                          />
+                        }
+                      </div>
+                    </div>
+                    <div>
+                      <p class="m-0!">
+                        Anchor keypoints (the detector's keypoints that set the
+                        box)
+                      </p>
+                      <div class="flex flex-wrap gap-x-4 gap-y-1">
+                        @for (kp of detectorKeypointNames(); track kp) {
+                          <label class="flex gap-2 items-center cursor-pointer">
+                            <input
+                              type="checkbox"
+                              class="checkbox checkbox-sm"
+                              [attr.aria-label]="'Anchor keypoint ' + kp"
+                              [checked]="isAnchor(kp)"
+                              [disabled]="!!boxLockedBy()"
+                              (change)="
+                                toggleAnchor(kp, $any($event.target).checked)
+                              "
+                            />
+                            {{ kp }}
+                          </label>
+                        }
+                      </div>
+                    </div>
+                  } @else {
+                    <label class="flex gap-2 cursor-pointer mt-2">
+                      <input
+                        type="checkbox"
+                        class="checkbox checkbox-sm"
+                        aria-label="Train on some keypoints only"
+                        [checked]="detectorSubsetOn()"
+                        (change)="
+                          detectorSubsetOn.set($any($event.target).checked)
+                        "
+                      />
+                      This model is a detector: train it on some keypoints only
+                    </label>
+                    @if (detectorSubsetOn()) {
+                      <div class="flex flex-wrap gap-x-4 gap-y-1">
+                        @for (
+                          kp of projectInfoService.projectInfo.keypoint_names;
+                          track kp
+                        ) {
+                          <label class="flex gap-2 items-center cursor-pointer">
+                            <input
+                              type="checkbox"
+                              class="checkbox checkbox-sm"
+                              [attr.aria-label]="'Detector keypoint ' + kp"
+                              [checked]="detectorSubset().includes(kp)"
+                              (change)="
+                                toggleDetectorSubsetKeypoint(
+                                  kp,
+                                  $any($event.target).checked
+                                )
+                              "
+                            />
+                            {{ kp }}
+                          </label>
+                        }
+                      </div>
+                      <p class="my-0! text-sm opacity-70">
+                        LPA writes the detector's own label file with only these
+                        keypoints, inside its model folder, and rewrites it from
+                        the project label file before each use.
+                      </p>
+                    }
+                  }
+                  @if (cropZoomInvalidReason(); as reason) {
+                    <p class="my-0! text-error">{{ reason }}</p>
+                  }
+                </fieldset>
+              </form>
+            }
           }
           @if (selectedTab() === "data") {
             <form class="prose px-4" [formGroup]="dataForm">
@@ -637,7 +802,7 @@
               <button
                 class="btn btn-soft btn-primary"
                 (click)="onCreateClick()"
-                [class.btn-disabled]="!form.valid"
+                [class.btn-disabled]="!form.valid || !!cropZoomInvalidReason()"
               >
                 Create
               </button>

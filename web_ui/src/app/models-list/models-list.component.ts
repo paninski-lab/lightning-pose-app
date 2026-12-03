@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  computed,
   inject,
   model,
   OnDestroy,
@@ -15,6 +16,7 @@ import {
   mc_util,
   ModelListResponse,
   ModelListResponseEntry,
+  poseModelsOnDetector,
 } from '../modelconf';
 import { CdkListboxModule } from '@angular/cdk/listbox';
 import { ToastService } from '../toast.service';
@@ -63,6 +65,14 @@ export class ModelsListComponent implements OnInit, OnDestroy {
   inlineActionModel = model<ModelListResponseEntry | null>();
   actionSelectedModels = model<ModelListResponseEntry[]>([]);
   private pollInterval?: number;
+  /** Pose models that use the model about to be deleted as their detector. */
+  protected poseModelsOnInlineModel = computed(() => {
+    const target = this.inlineActionModel()?.model_relative_path;
+    if (!target) return [];
+    return poseModelsOnDetector(this.models().models, target).map(
+      (m) => m.model_relative_path,
+    );
+  });
 
   private queryParamsSub?: Subscription;
   private cdr = inject(ChangeDetectorRef);

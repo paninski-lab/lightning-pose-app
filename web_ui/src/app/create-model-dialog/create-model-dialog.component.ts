@@ -18,12 +18,16 @@ import {
 } from '@angular/forms';
 import {
   backbones,
+  canBeDetector,
+  CropZoomConfig,
   DeepPartial,
   HeatmapLossType,
   isUnsupervised,
   ModelConfig,
   ModelRecommendation,
+  ModelListResponseEntry,
   ModelType,
+  poseModelsOnDetector,
   TrainingConfig,
   validMvBackbones,
   validMvModelTypes,
@@ -58,6 +62,17 @@ import { lpTrainFrameCount, minFramesForPosePca } from './pose-pca';
 import { hflipPairProblem } from './hflip';
 import { multipleOf128 } from './image-size';
 
+/** Whether a Lightning Pose version string is at least major.minor.patch. */
+function versionAtLeast(
+  version: string,
+  [major, minor, patch]: [number, number, number],
+): boolean {
+  const [a = 0, b = 0, c = 0] = version.split('.').map((x) => parseInt(x, 10));
+  if (a !== major) return a > major;
+  if (b !== minor) return b > minor;
+  return c >= patch;
+}
+
 @Component({
   selector: 'app-create-model-dialog',
   imports: [
@@ -82,7 +97,7 @@ class CreateModelDialogComponent {
 
   selectedTab = signal<string>('general');
   yamlPreviewText = signal<string>('');
-  private projectInfoService = inject(ProjectInfoService);
+  protected projectInfoService = inject(ProjectInfoService);
   private sessionService = inject(SessionService);
   private toastService = inject(ToastService);
   private cameraCalibrationService = inject(CameraCalibrationService);
@@ -210,6 +225,65 @@ class CreateModelDialogComponent {
     }),
   });
 
+  /** Crop and zoom (single-view): a pose model on crops from a detector model. */
+  protected cropZoomForm = this.fb.group({
+    // Relative path of the detector model; '' for an ordinary (full-frame) model.
+    detector: [''],
+    boxMode: ['ratio' as 'ratio' | 'size'],
+    cropRatio: [2.0, [Validators.required, Validators.min(1.01)]],
+    cropSize: [
+      256,
+      [Validators.required, Validators.min(1), Validators.pattern('^[0-9]+$')],
+    ],
+  });
+  /** The project's models, for the detector picker. */
+  protected models = signal<ModelListResponseEntry[]>([]);
+  /** Anchor keypoints for the box; null means all of the detector's keypoints. */
+  protected anchorKeypoints = signal<string[] | null>(null);
+  /** Train this model as a detector on some of the project keypoints. */
+  protected detectorSubsetOn = signal(false);
+  protected detectorSubset = signal<string[]>([
+    ...this.projectInfoService.projectInfo.keypoint_names,
+  ]);
+  private detectorAsSignal = toSignal(
+    this.cropZoomForm.controls.detector.valueChanges.pipe(takeUntilDestroyed()),
+    { initialValue: '' },
+  );
+  private boxModeAsSignal = toSignal(
+    this.cropZoomForm.controls.boxMode.valueChanges.pipe(takeUntilDestroyed()),
+    { initialValue: 'ratio' as 'ratio' | 'size' },
+  );
+  protected isBoxRatio = computed(() => this.boxModeAsSignal() === 'ratio');
+  protected detectorOptions = computed(() =>
+    this.models().filter(canBeDetector),
+  );
+  protected chosenDetector = computed(
+    () =>
+      this.models().find(
+        (m) => m.model_relative_path === this.detectorAsSignal(),
+      ) ?? null,
+  );
+  /** The chosen detector's keypoints, the choices for anchor keypoints. */
+  protected detectorKeypointNames = computed(
+    (): string[] =>
+      this.chosenDetector()?.config?.data?.keypoint_names ??
+      this.projectInfoService.projectInfo.keypoint_names,
+  );
+  /** A pose model already on the chosen detector: its box setting is the detector's. */
+  protected boxLockedBy = computed(() => {
+    const det = this.detectorAsSignal();
+    return det ? (poseModelsOnDetector(this.models(), det)[0] ?? null) : null;
+  });
+  /** --detector is in Lightning Pose 2.4.4 and later; unknown versions are let through. */
+  protected cropZoomSupported = computed(() => {
+    const version =
+      this.projectInfoService.globalContext()?.versions['lightning-pose'];
+    return !version || versionAtLeast(version, [2, 4, 4]);
+  });
+  protected lpVersion = computed(
+    () => this.projectInfoService.globalContext()?.versions['lightning-pose'],
+  );
+
   // Protected instance fields for nested form groups
   protected generalForm: FormGroup = this.form.get('general') as FormGroup;
   protected dataForm: FormGroup = this.form.get('data') as FormGroup;
@@ -314,9 +388,10 @@ class CreateModelDialogComponent {
 
   // expose to the template
   protected modelTypeOptions = computed((): ModelType[] => {
-    return this.useTrueMultiviewModelAsSignal()
-      ? validMvModelTypes
-      : Object.values(ModelType);
+    if (this.useTrueMultiviewModelAsSignal()) return validMvModelTypes;
+    // LP's --detector inference has no context models; v1 trains supervised pose models only.
+    if (this.detectorAsSignal()) return [ModelType.SUP];
+    return Object.values(ModelType);
   });
   protected backboneOptions = computed((): string[] => {
     return this.useTrueMultiviewModelAsSignal() ? validMvBackbones : backbones;
@@ -380,9 +455,27 @@ class CreateModelDialogComponent {
       this.useCameraCalibrations.set(has && this.supports3dFeatures());
     });
 
+    if (!this.isMultiviewProject()) {
+      this.sessionService
+        .listModels()
+        .then((r) => this.models.set(r.models))
+        .catch(() => {
+          // No detector choices; the rest of the dialog works.
+        });
+    }
+    this.cropZoomForm.controls.detector.valueChanges
+      .pipe(takeUntilDestroyed())
+      .subscribe((detector) => this.onDetectorChange(detector));
+    effect(() => {
+      const detector = this.cropZoomForm.controls.detector;
+      if (this.cropZoomSupported()) detector.enable({ emitEvent: false });
+      else detector.disable({ emitEvent: false });
+    });
+
     effect(() => {
       // Read the signal to track the dependency.
       this.useTrueMultiviewModelAsSignal();
+      this.detectorAsSignal();
       // On change, update the form controls validity.
       this.generalForm.controls['backbone'].updateValueAndValidity();
       this.generalForm.controls['modelType'].updateValueAndValidity();
@@ -424,6 +517,104 @@ class CreateModelDialogComponent {
         enabled.setValue(this.posePcaChoice);
       }
     });
+  }
+
+  /** Fill in (and lock) the box setting a detector already has, or free it. */
+  private onDetectorChange(detector: string) {
+    const c = this.cropZoomForm.controls;
+    const locked = detector
+      ? poseModelsOnDetector(this.models(), detector)[0]?.cropzoom_config
+      : null;
+    if (locked) {
+      const isRatio = locked.crop_ratio != null;
+      c.boxMode.setValue(isRatio ? 'ratio' : 'size');
+      if (isRatio) c.cropRatio.setValue(locked.crop_ratio!);
+      else c.cropSize.setValue(locked.crop_size!);
+      this.anchorKeypoints.set(
+        locked.anchor_keypoints.length ? [...locked.anchor_keypoints] : null,
+      );
+      c.boxMode.disable();
+      c.cropRatio.disable();
+      c.cropSize.disable();
+    } else {
+      this.anchorKeypoints.set(null);
+      c.boxMode.enable();
+      c.cropRatio.enable();
+      c.cropSize.enable();
+    }
+    if (detector) {
+      this.detectorSubsetOn.set(false);
+      this.generalForm.controls['modelType'].setValue(ModelType.SUP);
+    }
+  }
+
+  protected isAnchor(keypoint: string): boolean {
+    const chosen = this.anchorKeypoints();
+    return chosen === null || chosen.includes(keypoint);
+  }
+
+  protected toggleAnchor(keypoint: string, checked: boolean) {
+    const all = this.detectorKeypointNames();
+    const current = this.anchorKeypoints() ?? all;
+    const next = all.filter((k) =>
+      k === keypoint ? checked : current.includes(k),
+    );
+    this.anchorKeypoints.set(next.length === all.length ? null : next);
+  }
+
+  protected toggleDetectorSubsetKeypoint(keypoint: string, checked: boolean) {
+    const current = this.detectorSubset();
+    this.detectorSubset.set(
+      this.projectInfoService.projectInfo.keypoint_names.filter((k) =>
+        k === keypoint ? checked : current.includes(k),
+      ),
+    );
+  }
+
+  /** Why the crop-and-zoom choices can't be used, or ''. */
+  protected cropZoomInvalidReason(): string {
+    if (this.isMultiviewProject()) return '';
+    if (this.detectorAsSignal()) {
+      const c = this.cropZoomForm.controls;
+      if (this.isBoxRatio() ? c.cropRatio.invalid : c.cropSize.invalid) {
+        return this.isBoxRatio()
+          ? 'The crop ratio must be more than 1.'
+          : 'The crop size must be a whole number of pixels.';
+      }
+      const anchors = this.anchorKeypoints();
+      if (anchors !== null && anchors.length < 2) {
+        return 'The box needs at least two anchor keypoints.';
+      }
+    } else if (this.detectorSubsetOn() && this.detectorSubset().length < 2) {
+      return 'A detector needs at least two keypoints.';
+    }
+    return '';
+  }
+
+  /** What createTrainTask gets besides the config: the crop-and-zoom setting or detector keypoints. */
+  private cropZoomRequest(): {
+    cropzoom?: CropZoomConfig;
+    detectorKeypoints?: string[];
+  } {
+    if (this.isMultiviewProject()) return {};
+    const detector = this.detectorAsSignal();
+    if (detector) {
+      const c = this.cropZoomForm.getRawValue();
+      const ratio = c.boxMode === 'ratio';
+      return {
+        cropzoom: {
+          detector,
+          crop_ratio: ratio ? Number(c.cropRatio) : null,
+          crop_size: ratio ? null : Number(c.cropSize),
+          anchor_keypoints: this.anchorKeypoints() ?? [],
+          detector_confidence_thresh: null,
+        },
+      };
+    }
+    if (this.detectorSubsetOn()) {
+      return { detectorKeypoints: this.detectorSubset() };
+    }
+    return {};
   }
 
   /** CSV path of a single-view label file key; null for multiview projects. */
@@ -695,7 +886,11 @@ class CreateModelDialogComponent {
       return;
     }
     const modelName: string = this.generalForm.controls['modelName'].value!;
-    await this.sessionService.createTrainingTask(modelName, yamlText);
+    await this.sessionService.createTrainingTask(
+      modelName,
+      yamlText,
+      this.cropZoomRequest(),
+    );
 
     this.toastService.showToast({
       content: 'Successfully created model training task',
@@ -1033,7 +1228,7 @@ class CreateModelDialogComponent {
         return `${groupName} group invalid`;
       }
     }
-    return '';
+    return this.cropZoomInvalidReason();
   }
 
   protected isMultiviewProject(): boolean {

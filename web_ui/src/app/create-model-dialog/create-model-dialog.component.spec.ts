@@ -12,6 +12,7 @@ import { parse as yamlParse } from 'yaml';
 function makeProjectInfoMock(
   views: string[],
   keypointNames = ['nose', 'tail'],
+  lpVersion: string | null = null,
 ) {
   return {
     projectInfo: {
@@ -20,7 +21,8 @@ function makeProjectInfoMock(
       model_dir: '/models',
       keypoint_names: keypointNames,
     },
-    globalContext: () => null,
+    globalContext: () =>
+      lpVersion ? { versions: { 'lightning-pose': lpVersion } } : null,
   };
 }
 
@@ -45,7 +47,9 @@ function makeSessionServiceMock(defaultConfig: object = {}) {
     'allLabelFiles',
     'writeDefaultModelConfig',
     'recommendModelConfig',
+    'listModels',
   ]);
+  mock.listModels.and.returnValue(Promise.resolve({ models: [] }));
   mock.getYamlFile.and.returnValue(Promise.resolve(null));
   mock.getDefaultYamlFile.and.returnValue(Promise.resolve(defaultConfig));
   mock.getDefaultMultiviewYamlFile.and.returnValue(
@@ -74,13 +78,14 @@ async function createComponent(
   views: string[],
   sessionService = makeSessionServiceMock(),
   keypointNames?: string[],
+  lpVersion: string | null = null,
 ): Promise<ComponentFixture<CreateModelDialogComponent>> {
   await TestBed.configureTestingModule({
     imports: [CreateModelDialogComponent],
     providers: [
       {
         provide: ProjectInfoService,
-        useValue: makeProjectInfoMock(views, keypointNames),
+        useValue: makeProjectInfoMock(views, keypointNames, lpVersion),
       },
       { provide: SessionService, useValue: sessionService },
       {
@@ -640,4 +645,229 @@ describe('CreateModelDialogComponent — Pose PCA needs enough frames (#54)', ()
       config: yamlParse(fixture.componentInstance['yamlPreviewText']()),
     };
   }
+});
+
+describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
+  const KEYPOINTS = ['nose', 'l_paw', 'r_paw', 'tailbase'];
+
+  function model(
+    name: string,
+    opts: {
+      status?: string;
+      modelType?: string;
+      keypoints?: string[];
+      cropzoom?: object;
+      eks?: boolean;
+    } = {},
+  ): any {
+    if (opts.eks) {
+      return {
+        model_name: name,
+        model_relative_path: name,
+        model_kind: 'eks',
+        ensemble_config: { members: [] },
+      };
+    }
+    return {
+      model_name: name,
+      model_relative_path: name,
+      model_kind: 'normal',
+      config: {
+        data: {
+          csv_file: 'CollectedData.csv',
+          keypoint_names: opts.keypoints ?? KEYPOINTS,
+        },
+        model: { model_type: opts.modelType ?? 'heatmap', losses_to_use: [] },
+      },
+      cropzoom_config: opts.cropzoom ?? null,
+      status: { status: opts.status ?? 'COMPLETED' },
+    };
+  }
+
+  const MODELS = [
+    model('det', { keypoints: ['l_paw', 'r_paw', 'tailbase'] }),
+    model('det_training', { status: 'TRAINING' }),
+    model('det_failed', { status: 'FAILED' }),
+    model('ctx', { modelType: 'heatmap_mhcrnn' }),
+    model('ens', { eks: true }),
+    model('pose_on_det2', {
+      cropzoom: {
+        detector: 'det2',
+        crop_ratio: null,
+        crop_size: 320,
+        anchor_keypoints: ['nose', 'tailbase'],
+      },
+    }),
+    model('det2'),
+  ];
+
+  async function open(
+    views = ['top'],
+    lpVersion: string | null = '2.4.4',
+    models = MODELS,
+  ) {
+    const session = makeSessionServiceMock(DEFAULT_CONFIG);
+    session.listModels.and.returnValue(Promise.resolve({ models }));
+    session.createTrainingTask.and.returnValue(Promise.resolve());
+    const fixture = await createComponent(views, session, KEYPOINTS, lpVersion);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    component['generalForm'].controls['modelName'].setValue('pose');
+    component['dataForm'].controls['labelFile'].setValue('CollectedData.csv');
+    fixture.detectChanges();
+    return { fixture, component, session };
+  }
+
+  function q<T extends HTMLElement>(
+    fixture: ComponentFixture<CreateModelDialogComponent>,
+    label: string,
+  ): T | null {
+    return fixture.nativeElement.querySelector(`[aria-label="${label}"]`);
+  }
+
+  async function chooseDetector(
+    fixture: ComponentFixture<CreateModelDialogComponent>,
+    name: string,
+  ) {
+    const select = q<HTMLSelectElement>(fixture, 'Detector')!;
+    select.value = name;
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  async function create(fixture: ComponentFixture<CreateModelDialogComponent>) {
+    await fixture.componentInstance.onCreateClick();
+  }
+
+  it('is not offered in multiview projects', async () => {
+    const { fixture, session } = await open(['top', 'bot']);
+    expect(q(fixture, 'Detector')).toBeNull();
+    expect(q(fixture, 'Train on some keypoints only')).toBeNull();
+    await create(fixture);
+    expect(session.createTrainingTask).toHaveBeenCalledWith(
+      'pose',
+      jasmine.any(String),
+      {},
+    );
+  });
+
+  it('offers only models that can be a detector', async () => {
+    const { fixture } = await open();
+    const options = Array.from(
+      q<HTMLSelectElement>(fixture, 'Detector')!.options,
+    ).map((o) => o.value);
+    // Context, EKS, failed and crop-and-zoom models can't be detectors.
+    expect(options).toEqual(['', 'det', 'det_training', 'det2']);
+  });
+
+  it('with a detector: box options, supervised non-context model only, and the setting is sent', async () => {
+    const { fixture, component, session } = await open();
+    expect(q(fixture, 'Crop ratio')).toBeNull();
+    await chooseDetector(fixture, 'det');
+
+    const types = component['modelTypeOptions']();
+    expect(types).toEqual([ModelType.SUP]);
+    expect(component['generalForm'].controls['modelType'].value).toBe(
+      ModelType.SUP,
+    );
+    const ratio = q<HTMLInputElement>(fixture, 'Crop ratio')!;
+    expect(ratio.value).toBe('2');
+    ratio.value = '2.5';
+    ratio.dispatchEvent(new Event('input'));
+    // Anchor keypoints are the detector's; uncheck one.
+    expect(q(fixture, 'Anchor keypoint nose')).toBeNull();
+    q<HTMLInputElement>(fixture, 'Anchor keypoint tailbase')!.click();
+    fixture.detectChanges();
+
+    await create(fixture);
+    expect(session.createTrainingTask).toHaveBeenCalledWith(
+      'pose',
+      jasmine.any(String),
+      {
+        cropzoom: {
+          detector: 'det',
+          crop_ratio: 2.5,
+          crop_size: null,
+          anchor_keypoints: ['l_paw', 'r_paw'],
+          detector_confidence_thresh: null,
+        },
+      },
+    );
+    const config = yamlParse(
+      session.createTrainingTask.calls.mostRecent().args[1],
+    );
+    expect(config.model.model_type).toBe('heatmap');
+    expect(config.model.losses_to_use).toEqual([]);
+  });
+
+  it('a detector that already has a pose model keeps its box setting, locked', async () => {
+    const { fixture, session } = await open();
+    await chooseDetector(fixture, 'det2');
+
+    expect(q<HTMLSelectElement>(fixture, 'Box size')!.disabled).toBeTrue();
+    const size = q<HTMLInputElement>(fixture, 'Crop size')!;
+    expect(size.value).toBe('320');
+    expect(size.disabled).toBeTrue();
+    expect(
+      q<HTMLInputElement>(fixture, 'Anchor keypoint l_paw')!.checked,
+    ).toBeFalse();
+    expect(
+      q<HTMLInputElement>(fixture, 'Anchor keypoint nose')!.disabled,
+    ).toBeTrue();
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="box-locked"]')
+        .textContent,
+    ).toContain('pose_on_det2');
+
+    await create(fixture);
+    expect(session.createTrainingTask.calls.mostRecent().args[2]).toEqual({
+      cropzoom: {
+        detector: 'det2',
+        crop_ratio: null,
+        crop_size: 320,
+        anchor_keypoints: ['nose', 'tailbase'],
+        detector_confidence_thresh: null,
+      },
+    });
+  });
+
+  it('a detector can train on some of the keypoints', async () => {
+    const { fixture, component, session } = await open();
+    q<HTMLInputElement>(fixture, 'Train on some keypoints only')!.click();
+    fixture.detectChanges();
+    for (const kp of ['nose', 'l_paw']) {
+      q<HTMLInputElement>(fixture, `Detector keypoint ${kp}`)!.click();
+    }
+    fixture.detectChanges();
+    // A box needs at least two keypoints.
+    expect(component.formInvalidReason()).toBe('');
+
+    await create(fixture);
+    expect(session.createTrainingTask.calls.mostRecent().args[2]).toEqual({
+      detectorKeypoints: ['r_paw', 'tailbase'],
+    });
+  });
+
+  it('a detector needs at least two keypoints', async () => {
+    const { fixture, component } = await open();
+    q<HTMLInputElement>(fixture, 'Train on some keypoints only')!.click();
+    fixture.detectChanges();
+    for (const kp of ['nose', 'l_paw', 'r_paw']) {
+      q<HTMLInputElement>(fixture, `Detector keypoint ${kp}`)!.click();
+    }
+    fixture.detectChanges();
+    expect(component.formInvalidReason()).toContain('two keypoints');
+  });
+
+  it('needs Lightning Pose 2.4.4 or later', async () => {
+    const { fixture } = await open(['top'], '2.4.3');
+    expect(q<HTMLSelectElement>(fixture, 'Detector')!.disabled).toBeTrue();
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="crop-and-zoom"]')
+        .textContent,
+    ).toContain('2.4.4');
+  });
 });

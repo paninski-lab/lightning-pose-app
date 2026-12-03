@@ -1,7 +1,20 @@
 @if (selectedModel(); as model) {
   <div class="px-4 py-3 bg-base-100/50">
     <h2 class="text-xl font-bold truncate">{{ model.model_relative_path | path }}</h2>
-    <div class="text-xs opacity-60 mb-2">{{ mc_util()?.type | modelType }}</div>
+    <div class="text-xs opacity-60 mb-2">
+      {{ mc_util()?.type | modelType }}
+      @if (model.cropzoom_config; as cz) {
+        · Crop and zoom, detector: {{ cz.detector }}
+      }
+      @if (model.detector_config; as det) {
+        · Detector on {{ det.keypoints.join(", ") }}
+      }
+    </div>
+    @if (model.status?.error; as error) {
+      <div role="alert" class="alert alert-error alert-soft text-sm py-2 mb-2">
+        {{ error }}
+      </div>
+    }
     <app-path-display [path]="modelDirAbsolutePath()" />
   </div>
 }
