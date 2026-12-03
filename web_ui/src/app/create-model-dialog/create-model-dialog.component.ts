@@ -19,12 +19,14 @@ import {
 import {
   backbones,
   canBeDetector,
+  CropSizeSuggestion,
   CropZoomConfig,
   DEFAULT_DETECTOR_CONFIDENCE_THRESH,
   DeepPartial,
   HeatmapLossType,
   isUnsupervised,
   LOW_DETECTOR_CONFIDENCE,
+  MIN_CROP_COVERAGE,
   ModelConfig,
   ModelRecommendation,
   ModelListResponseEntry,
@@ -40,7 +42,20 @@ import _ from 'lodash';
 import { stringify as yamlStringify } from 'yaml';
 import { HighlightDirective } from '../highlight.directive';
 import { ProjectInfoService } from '../project-info.service';
-import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import {
+  takeUntilDestroyed,
+  toObservable,
+  toSignal,
+} from '@angular/core/rxjs-interop';
+import {
+  catchError,
+  debounceTime,
+  from,
+  map,
+  of,
+  startWith,
+  switchMap,
+} from 'rxjs';
 import {
   fileNameValidator,
   mustBeInOptionsList,
@@ -231,7 +246,8 @@ class CreateModelDialogComponent {
   protected cropZoomForm = this.fb.group({
     // Relative path of the detector model; '' for an ordinary (full-frame) model.
     detector: [''],
-    boxMode: ['ratio' as 'ratio' | 'size'],
+    // A fixed size, suggested from the labels, by default; a ratio is the advanced choice.
+    boxMode: ['size' as 'ratio' | 'size'],
     cropRatio: [2.0, [Validators.required, Validators.min(1.01)]],
     cropSize: [
       256,
@@ -276,7 +292,26 @@ class CreateModelDialogComponent {
   );
   private boxModeAsSignal = toSignal(
     this.cropZoomForm.controls.boxMode.valueChanges.pipe(takeUntilDestroyed()),
-    { initialValue: 'ratio' as 'ratio' | 'size' },
+    { initialValue: 'size' as 'ratio' | 'size' },
+  );
+  /** Every crop-and-zoom form value, disabled (locked) ones included. */
+  private cropZoomValues = toSignal(
+    this.cropZoomForm.valueChanges.pipe(
+      startWith(null),
+      map(() => this.cropZoomForm.getRawValue()),
+      takeUntilDestroyed(),
+    ),
+    { initialValue: this.cropZoomForm.getRawValue() },
+  );
+  /** The user typed a crop size: stop filling in the suggestion. */
+  protected cropSizeEdited = signal(false);
+  /** The suggested fixed size and the expected coverage of the chosen setting. */
+  protected cropSizeSuggestion = signal<CropSizeSuggestion | null>(null);
+  /** Keypoints with less than MIN_CROP_COVERAGE of their labels inside the expected crops. */
+  protected lowCoverage = computed(() =>
+    Object.entries(this.cropSizeSuggestion()?.coverage ?? {})
+      .filter(([, share]) => share < MIN_CROP_COVERAGE)
+      .map(([keypoint, share]) => ({ keypoint, share })),
   );
   protected isBoxRatio = computed(() => this.boxModeAsSignal() === 'ratio');
   protected detectorOptions = computed(() =>
@@ -494,6 +529,19 @@ class CreateModelDialogComponent {
     this.cropZoomForm.controls.detector.valueChanges
       .pipe(takeUntilDestroyed())
       .subscribe((detector) => this.onDetectorChange(detector));
+    toObservable(this.cropSizeRequest)
+      .pipe(
+        debounceTime(300),
+        switchMap((request) =>
+          request
+            ? from(this.sessionService.suggestCropSize(request)).pipe(
+                catchError(() => of(null)),
+              )
+            : of(null),
+        ),
+        takeUntilDestroyed(),
+      )
+      .subscribe((suggestion) => this.onCropSizeSuggestion(suggestion));
     effect(() => {
       const detector = this.cropZoomForm.controls.detector;
       if (this.cropZoomSupported()) detector.enable({ emitEvent: false });
@@ -547,6 +595,33 @@ class CreateModelDialogComponent {
     });
   }
 
+  /** What suggestCropSize gets for the chosen detector and box, or null without a detector. */
+  private cropSizeRequest = computed(() => {
+    const detector = this.detectorAsSignal();
+    if (!detector) return null;
+    const v = this.cropZoomValues();
+    const fixedByUser = this.cropSizeEdited() || !!this.boxLockedBy();
+    const isSize = v.boxMode === 'size';
+    return {
+      detector,
+      labelFile: this.singleviewCsvPath(this.labelFileAsSignal()),
+      anchorKeypoints: this.anchorKeypoints() ?? [],
+      confidenceThresh: Number(v.confidenceThresh),
+      // Until the user types a size, ask for the coverage of the suggested one.
+      cropSize: isSize && fixedByUser ? Number(v.cropSize) : null,
+      cropRatio: isSize ? null : Number(v.cropRatio),
+    };
+  });
+
+  private onCropSizeSuggestion(suggestion: CropSizeSuggestion | null) {
+    this.cropSizeSuggestion.set(suggestion);
+    const size = suggestion?.suggested_crop_size;
+    const control = this.cropZoomForm.controls.cropSize;
+    if (size && !this.cropSizeEdited() && !this.boxLockedBy()) {
+      if (control.value !== size) control.setValue(size);
+    }
+  }
+
   /** Fill in (and lock) the box setting a detector already has, or free it. */
   private onDetectorChange(detector: string) {
     const c = this.cropZoomForm.controls;
@@ -554,6 +629,8 @@ class CreateModelDialogComponent {
       ? poseModelsOnDetector(this.models(), detector)[0]?.cropzoom_config
       : null;
     this.loadDetectorConfidence(detector);
+    this.cropSizeEdited.set(false);
+    this.cropSizeSuggestion.set(null);
     if (locked) {
       const isRatio = locked.crop_ratio != null;
       c.confidenceThresh.setValue(locked.detector_confidence_thresh ?? 0);
@@ -569,6 +646,7 @@ class CreateModelDialogComponent {
       c.cropSize.disable();
     } else {
       this.anchorKeypoints.set(null);
+      c.boxMode.setValue('size');
       c.confidenceThresh.setValue(DEFAULT_DETECTOR_CONFIDENCE_THRESH);
       c.confidenceThresh.enable();
       c.boxMode.enable();
@@ -593,6 +671,10 @@ class CreateModelDialogComponent {
       .catch(() => {
         // No warning; the training log still names a low-confidence anchor.
       });
+  }
+
+  protected percent(share: number): string {
+    return `${Math.floor(share * 100)}%`;
   }
 
   protected isAnchor(keypoint: string): boolean {

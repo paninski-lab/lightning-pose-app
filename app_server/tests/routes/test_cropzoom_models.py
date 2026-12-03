@@ -355,3 +355,59 @@ def test_detector_confidence_per_keypoint_for_the_anchor_warning(client: TestCli
         "/app/v0/rpc/getDetectorConfidence", json={"projectKey": "demo", "modelRelativePath": "../.."}
     )
     assert res.status_code == 400
+
+
+def test_suggested_crop_size_from_the_labels_then_from_the_detector(client: TestClient, register_project):
+    """Fixed size suggested from the labeled frames: anchors' mean as centre, every labeled keypoint inside."""
+    data_dir = single_view_project(register_project)  # 2 frames; keypoints (1,2) (3,4) (5,6) (7,8), +10 in img1
+    det = make_model(data_dir, "det", status="TRAINING")
+
+    def suggest(**extra):
+        res = client.post(
+            "/app/v0/rpc/suggestCropSize",
+            json={"projectKey": "demo", "detector": "det", "labelFile": "CollectedData.csv", **extra},
+        )
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    # Not trained: centres from the labels. Anchors l_paw (3,4), r_paw (5,6): centre (4,5);
+    # the farthest labels, nose (1,2) and tailbase (7,8), are 3 px away in x and y: side 6 -> 32.
+    got = suggest(anchorKeypoints=["l_paw", "r_paw"])
+    assert got["source"] == "labels"
+    assert got["frames"] == 2
+    assert got["suggested_crop_size"] == 32
+    assert got["coverage"] == {kp: 1.0 for kp in KEYPOINTS}
+    # A 4 px box around (4,5) is (2..6, 3..7): only l_paw and r_paw are inside.
+    assert suggest(anchorKeypoints=["l_paw", "r_paw"], cropSize=4)["coverage"] == {
+        "nose": 0.0, "l_paw": 1.0, "r_paw": 1.0, "tailbase": 0.0,
+    }
+
+    # Trained: centres from its predictions on the labeled frames, low-confidence anchors left out.
+    (det / "train_status.json").write_text('{"status": "COMPLETED"}')
+    columns = pd.MultiIndex.from_tuples(
+        [("heatmap_tracker", kp, c) for kp in KEYPOINTS for c in ("x", "y", "likelihood")]
+    )
+    rows = [
+        [1, 2, 0.9, 103, 104, 0.1, 5, 6, 0.9, 7, 8, 0.9],  # l_paw way off, but unsure: left out
+        [11, 12, 0.9, 13, 14, 0.9, 15, 16, 0.9, 17, 18, 0.9],
+    ]
+    pd.DataFrame(rows, index=["labeled-data/s1/img0.png", "labeled-data/s1/img1.png"], columns=columns).to_csv(
+        det / "predictions.csv"
+    )
+    got = suggest()
+    assert got["source"] == "detector"
+    assert got["suggested_crop_size"] == 32
+    assert all(share == 1.0 for share in got["coverage"].values())
+
+
+def test_model_list_shows_the_coverage_gate(client: TestClient, register_project):
+    data_dir = single_view_project(register_project)
+    make_model(data_dir, "det")
+    assert create(client, data_dir, "pose", cropzoom={"detector": "det", "crop_size": 256}).status_code == 200
+    (data_dir / "models" / "pose" / "cropzoom_coverage.json").write_text(
+        json.dumps({"coverage": {"nose": 0.5, "tailbase": 1.0}, "low": ["nose"], "min": 0.95})
+    )
+    models = client.post("/app/v0/rpc/listModels", json={"projectKey": "demo"}).json()["models"]
+    pose = next(m for m in models if m["model_name"] == "pose")
+    assert pose["cropzoom_coverage"]["low"] == ["nose"]
+    assert next(m for m in models if m["model_name"] == "det")["cropzoom_coverage"] is None

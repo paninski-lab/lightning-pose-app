@@ -301,6 +301,28 @@ export interface CropZoomConfig {
   detector_confidence_thresh: number | null;
 }
 
+/** cropzoom_coverage.json: each keypoint's share of its labels inside the training crops. */
+export interface CropZoomCoverage {
+  coverage: Record<string, number>;
+  /** Keypoints under `min`. */
+  low: string[];
+  min: number;
+}
+
+/** suggestCropSize: a fixed crop size from the labeled frames, and the expected coverage. */
+export interface CropSizeSuggestion {
+  suggested_crop_size: number | null;
+  /** Box centres from the detector's predictions, or the labels while it trains. */
+  source: 'detector' | 'labels';
+  frames: number;
+  frame_size: number[] | null;
+  /** Each keypoint's share of its labels inside the crop with the chosen setting. */
+  coverage: Record<string, number>;
+}
+
+/** Below this share of a keypoint's labels inside the crops, the dialog and Models page warn. */
+export const MIN_CROP_COVERAGE = 0.95;
+
 /** detector.yaml: a detector trained on some of the project's keypoints. */
 export interface DetectorConfig {
   keypoints: string[];
@@ -333,6 +355,8 @@ export interface ModelListResponseEntry {
   detector_config?: DetectorConfig | null;
   /** Set for a model without train_status.json that has a checkpoint (trained outside the app). */
   has_checkpoint?: boolean;
+  /** A crop-and-zoom pose model's share of labels inside its training crops. */
+  cropzoom_coverage?: CropZoomCoverage | null;
   status?: TrainStatus;
 }
 

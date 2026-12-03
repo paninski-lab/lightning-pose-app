@@ -49,9 +49,19 @@ function makeSessionServiceMock(defaultConfig: object = {}) {
     'recommendModelConfig',
     'listModels',
     'getDetectorConfidence',
+    'suggestCropSize',
   ]);
   mock.listModels.and.returnValue(Promise.resolve({ models: [] }));
   mock.getDetectorConfidence.and.returnValue(Promise.resolve(null));
+  mock.suggestCropSize.and.returnValue(
+    Promise.resolve({
+      suggested_crop_size: 576,
+      source: 'detector',
+      frames: 493,
+      frame_size: [1120, 1120],
+      coverage: { nose: 1, l_paw: 1 },
+    }),
+  );
   mock.getYamlFile.and.returnValue(Promise.resolve(null));
   mock.getDefaultYamlFile.and.returnValue(Promise.resolve(defaultConfig));
   mock.getDefaultMultiviewYamlFile.and.returnValue(
@@ -739,6 +749,14 @@ describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
+    await settle(fixture);
+  }
+
+  /** Let the debounced crop-size suggestion arrive. */
+  async function settle(fixture: ComponentFixture<CreateModelDialogComponent>) {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await fixture.whenStable();
+    fixture.detectChanges();
   }
 
   async function create(fixture: ComponentFixture<CreateModelDialogComponent>) {
@@ -793,6 +811,12 @@ describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
     expect(component['generalForm'].controls['modelType'].value).toBe(
       ModelType.SUP,
     );
+    // Fixed size is the default; a ratio is the advanced choice.
+    const mode = q<HTMLSelectElement>(fixture, 'Box size')!;
+    expect(mode.value).toBe('size');
+    mode.value = 'ratio';
+    mode.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
     const ratio = q<HTMLInputElement>(fixture, 'Crop ratio')!;
     expect(ratio.value).toBe('2');
     ratio.value = '2.5';
@@ -836,7 +860,11 @@ describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
 
     expect(q<HTMLSelectElement>(fixture, 'Box size')!.disabled).toBeTrue();
     const size = q<HTMLInputElement>(fixture, 'Crop size')!;
+    // The detector's size, not the suggestion (576).
     expect(size.value).toBe('320');
+    expect(session.suggestCropSize.calls.mostRecent().args[0].cropSize).toBe(
+      320,
+    );
     expect(size.disabled).toBeTrue();
     expect(
       q<HTMLInputElement>(fixture, 'Anchor keypoint l_paw')!.checked,
@@ -866,6 +894,64 @@ describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
         detector_confidence_thresh: 0,
       },
     });
+  });
+
+  it('fills in the suggested fixed crop size and sends it', async () => {
+    const { fixture, session } = await open();
+    await chooseDetector(fixture, 'det');
+
+    expect(session.suggestCropSize).toHaveBeenCalledWith({
+      detector: 'det',
+      labelFile: jasmine.any(String),
+      anchorKeypoints: [],
+      confidenceThresh: 0.5,
+      cropSize: null,
+      cropRatio: null,
+    });
+    expect(q<HTMLInputElement>(fixture, 'Crop size')!.value).toBe('576');
+    const text = fixture.nativeElement.querySelector(
+      '[data-testid="crop-size-suggestion"]',
+    ).textContent;
+    expect(text).toContain('576');
+    expect(text).toContain('493');
+
+    await create(fixture);
+    expect(
+      session.createTrainingTask.calls.mostRecent().args[2].cropzoom,
+    ).toEqual(jasmine.objectContaining({ crop_size: 576, crop_ratio: null }));
+  });
+
+  it('keeps a typed crop size and warns about the labels it leaves out', async () => {
+    const { fixture, session } = await open();
+    await chooseDetector(fixture, 'det');
+    session.suggestCropSize.and.returnValue(
+      Promise.resolve({
+        suggested_crop_size: 576,
+        source: 'labels',
+        frames: 10,
+        frame_size: null,
+        coverage: { nose: 0.4, l_paw: 0.97, tailbase: 1 },
+      }),
+    );
+    const size = q<HTMLInputElement>(fixture, 'Crop size')!;
+    size.value = '256';
+    size.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    await settle(fixture);
+
+    expect(session.suggestCropSize.calls.mostRecent().args[0].cropSize).toBe(
+      256,
+    );
+    expect(size.value).toBe('256');
+    const warning = fixture.nativeElement.querySelector(
+      '[data-testid="low-crop-coverage"]',
+    );
+    expect(warning.querySelector('code').textContent).toBe('nose');
+    expect(warning.querySelectorAll('code').length).toBe(1);
+    await create(fixture);
+    expect(
+      session.createTrainingTask.calls.mostRecent().args[2].cropzoom.crop_size,
+    ).toBe(256);
   });
 
   it('warns about an anchor keypoint the detector is rarely sure of', async () => {

@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import cv2
+import pandas as pd
 import yaml
 
 from litpose_app import cropzoom
@@ -60,6 +61,7 @@ def run(model_dir: Path, det_dir: Path) -> int:
     """Run the chain; returns the exit code (0 when the pose model trained)."""
     status_path = model_dir / "train_status.json"
     _write_status(status_path, TrainStatus(status="PREPARING_CROPS", pid=os.getpid()))
+    (model_dir / cropzoom.COVERAGE_FILE).unlink(missing_ok=True)
 
     try:
         cz = cropzoom.read_cropzoom(model_dir)
@@ -107,6 +109,24 @@ def run(model_dir: Path, det_dir: Path) -> int:
     except Exception as e:
         _fail(model_dir, f"Crop and zoom: could not write the boxes from detector '{cz.detector}': {e}")
         return 1
+
+    try:
+        # The coverage gate: warn (don't fail) when labels fall outside their training crop.
+        coverage = cropzoom.label_coverage(
+            cropzoom.read_predictions(pose_csv), pd.read_csv(preds_dir / "bbox.csv", index_col=0)
+        )
+        for kp, share in coverage.items():
+            print(f"[LPA] {kp}: {share:.0%} of its labels inside the training crops", flush=True)
+        low = cropzoom.low_coverage(coverage)
+        if low:
+            print(
+                f"[LPA] Warning: under {cropzoom.MIN_COVERAGE:.0%} of the labels of {', '.join(low)} "
+                "are inside the training crops; a larger crop size would keep them.",
+                flush=True,
+            )
+        cropzoom.write_coverage(model_dir, coverage)
+    except Exception as e:
+        print(f"[LPA] Could not measure label coverage: {e}", flush=True)
 
     if (ret := _run_lp(model_dir, cz, crop_cmd)) != 0:
         return ret

@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
+import pandas as pd
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
@@ -95,6 +97,8 @@ class ModelListResponseEntry(BaseModel):
     status: TrainStatus | None = None
     # Only looked up for a model without train_status.json (trained outside the app?).
     has_checkpoint: bool = False
+    # A crop-and-zoom pose model's share of labels inside its training crops (coverage gate).
+    cropzoom_coverage: dict | None = None
 
 
 class ListModelsResponse(BaseModel):
@@ -413,6 +417,7 @@ def read_models_l1_from_base(
             cropzoom_config=cropzoom_config,
             detector_config=detector_config,
             status=status,
+            cropzoom_coverage=cropzoom.read_coverage(child_path) if cropzoom_config else None,
             has_checkpoint=(
                 not status_path.exists()
                 and model_kind == 'normal'
@@ -459,6 +464,122 @@ def get_detector_confidence(
         logger.exception("Could not read %s", preds_csv)
         return GetDetectorConfidenceResponse()
     return GetDetectorConfidenceResponse(mean_confidence=conf)
+
+
+class SuggestCropSizeRequest(BaseModel):
+    projectKey: str
+    detector: str
+    # The pose model's label file (relative to data_dir); None uses the detector's.
+    labelFile: str | None = None
+    anchorKeypoints: list[str] = []
+    confidenceThresh: float = cropzoom.DEFAULT_CONFIDENCE_THRESH
+    # The setting to give the expected coverage for; neither means the suggested size.
+    cropSize: int | None = None
+    cropRatio: float | None = None
+
+
+class SuggestCropSizeResponse(BaseModel):
+    suggested_crop_size: int | None = None
+    # Where the box centres come from: the detector's predictions on the labeled frames,
+    # or (detector not trained yet) the labels of the anchor keypoints.
+    source: Literal["detector", "labels"] = "labels"
+    frames: int = 0
+    frame_size: list[int] | None = None
+    # Each keypoint's share of its labels inside the crop with the given setting.
+    coverage: dict[str, float] = {}
+
+
+def _frame_hw(data_dir: Path, labels) -> tuple[int, int] | None:
+    import cv2
+
+    for frame in list(labels.index)[:5]:
+        img = cv2.imread(str(data_dir / frame))
+        if img is not None:
+            return img.shape[0], img.shape[1]
+    return None
+
+
+@router.post("/app/v0/rpc/suggestCropSize")
+def suggest_crop_size(
+    request: SuggestCropSizeRequest,
+    project_info_getter: ProjectInfoGetter = Depends(deps.project_info_getter),
+) -> SuggestCropSizeResponse:
+    """A fixed crop size that holds 99% of the labeled frames, and the expected label coverage.
+
+    For each labeled frame the box centre is the mean of the anchors (the detector's
+    predictions with the confidence threshold when it has trained, else the labels);
+    the frame needs twice the largest x/y distance from there to a labeled keypoint.
+    """
+    project: Project = project_info_getter(request.projectKey)
+    if project.paths.model_dir is None:
+        raise _bad_request("This project has no model directory.")
+    data_dir = Path(project.paths.data_dir).resolve()
+    model_base = Path(project.paths.model_dir).resolve()
+    det_dir = (model_base / request.detector).resolve()
+    if not det_dir.is_relative_to(model_base) or not (det_dir / "config.yaml").is_file():
+        raise _bad_request(f"Detector model '{request.detector}' was not found.")
+    det_config = yaml.safe_load((det_dir / "config.yaml").read_text()) or {}
+    det_keypoints = list((det_config.get("data") or {}).get("keypoint_names") or [])
+    anchors = request.anchorKeypoints or det_keypoints
+
+    if request.labelFile:
+        label_csv = data_dir / request.labelFile
+    else:
+        det = cropzoom.read_detector(det_dir)
+        label_csv = data_dir / det.label_file if det else cropzoom.label_csv_path(det_config)
+    if not label_csv.resolve().is_relative_to(data_dir) or not label_csv.is_file():
+        raise _bad_request(f"Label file {label_csv.name} was not found in the project.")
+    labels = cropzoom.read_predictions(label_csv)
+    keypoints = list(dict.fromkeys(c[1] for c in labels.columns if c[2] == "x"))
+    missing = [kp for kp in anchors if kp not in keypoints]
+    if missing:
+        raise _bad_request(f"{label_csv.name} has no keypoint {', '.join(missing)}.")
+
+    # Anchor positions and confidence per labeled frame.
+    source: Literal["detector", "labels"] = "labels"
+    anchor_xy = cropzoom.keypoint_xy(labels, anchors)
+    anchor_conf = np.ones(anchor_xy.shape[:2])
+    preds_csv = det_dir / "predictions.csv"
+    if cropzoom.detector_status(det_dir) == "COMPLETED" and preds_csv.is_file():
+        try:
+            preds = cropzoom.read_predictions(preds_csv)
+            common = [i for i in labels.index if i in preds.index]
+            if len(common) * 2 >= len(labels):
+                labels = labels.loc[common]
+                preds = preds.loc[common]
+                anchor_xy = cropzoom.keypoint_xy(preds, anchors)
+                scorer = preds.columns[0][0]
+                anchor_conf = preds[[(scorer, kp, "likelihood") for kp in anchors]].to_numpy(dtype=float)
+                source = "detector"
+        except Exception:
+            logger.exception("Could not read %s", preds_csv)
+    thresh = request.confidenceThresh if source == "detector" else 0.0
+
+    labels_xy = cropzoom.keypoint_xy(labels, keypoints)
+    centres = cropzoom.anchor_centres(anchor_xy, anchor_conf, thresh)
+    frame_hw = _frame_hw(data_dir, labels)
+    suggested = cropzoom.suggest_crop_size(cropzoom.needed_sides(labels_xy, centres), frame_hw)
+
+    size = request.cropSize if request.cropSize is not None else (None if request.cropRatio else suggested)
+    coverage: dict[str, float] = {}
+    if size is not None or request.cropRatio:
+        cz = CropZoomConfig(
+            detector=request.detector,
+            crop_size=size,
+            crop_ratio=None if size is not None else request.cropRatio,
+            detector_confidence_thresh=thresh,
+        )
+        boxes, _ = cropzoom.anchor_boxes(anchor_xy, anchor_conf, cz, lambda: frame_hw or (10**6, 10**6))
+        coverage = cropzoom.label_coverage(
+            labels, pd.DataFrame(boxes, index=labels.index, columns=["x", "y", "h", "w"])
+        )
+    return SuggestCropSizeResponse(
+        suggested_crop_size=suggested,
+        source=source,
+        frames=len(labels),
+        frame_size=list(frame_hw) if frame_hw else None,
+        coverage=coverage,
+    )
 
 
 @router.post("/app/v0/rpc/deleteModel")

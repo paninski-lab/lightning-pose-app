@@ -209,10 +209,10 @@
                           aria-label="Box size"
                           formControlName="boxMode"
                         >
-                          <option value="ratio">
-                            Ratio of the keypoint spread
-                          </option>
                           <option value="size">Fixed size in pixels</option>
+                          <option value="ratio">
+                            Ratio of the keypoint spread (advanced)
+                          </option>
                         </select>
                       </div>
                       <div class="grow">
@@ -235,10 +235,53 @@
                             class="input w-full"
                             aria-label="Crop size"
                             formControlName="cropSize"
+                            (input)="cropSizeEdited.set(true)"
                           />
                         }
                       </div>
                     </div>
+                    @if (cropSizeSuggestion(); as sug) {
+                      <div class="text-sm" data-testid="crop-size-suggestion">
+                        @if (sug.suggested_crop_size) {
+                          <p class="my-0! opacity-70">
+                            Suggested size: {{ sug.suggested_crop_size }} px.
+                            Around the anchors' centre (from
+                            {{
+                              sug.source === "detector"
+                                ? "the detector's predictions on"
+                                : "the labels of, as the detector has not finished,"
+                            }}
+                            {{ sug.frames }} labeled frames), it holds every
+                            labeled keypoint in 99% of the frames, plus 10%.
+                          </p>
+                        }
+                        @if (lowCoverage().length) {
+                          <p
+                            class="my-0! text-warning"
+                            data-testid="low-crop-coverage"
+                          >
+                            With this box, part of the labels fall outside the
+                            training crops:
+                            @for (
+                              low of lowCoverage();
+                              track low.keypoint;
+                              let last = $last
+                            ) {
+                              <code>{{ low.keypoint }}</code>
+                              {{ percent(low.share) }} inside{{
+                                last ? "." : ","
+                              }}
+                            }
+                            A larger crop keeps them.
+                          </p>
+                        } @else if (sug.suggested_crop_size) {
+                          <p class="my-0! opacity-70">
+                            With this box, at least 95% of each keypoint's
+                            labels are inside the training crops.
+                          </p>
+                        }
+                      </div>
+                    }
                     <div>
                       <p class="m-0!">
                         Anchor keypoints (the detector's keypoints that set the

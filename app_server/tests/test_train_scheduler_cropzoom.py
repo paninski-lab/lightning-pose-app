@@ -174,6 +174,26 @@ def test_chain_makes_crops_from_the_detector_then_trains(project, fake_litpose):
     }
 
 
+def test_coverage_gate_logs_each_keypoint_and_warns_without_failing(project, fake_litpose):
+    """Labels outside their training crop: logged per keypoint, saved for the Models page; the model still trains."""
+    data_dir, model_base = project
+    make_model(model_base, data_dir, "det", "COMPLETED")
+    # Boxes from l_paw (2+i, 3+i) and r_paw (4+i, 5+i): side 6 at (i, 1+i), so tailbase (6+i, 7+i) is just outside.
+    pose = make_pose(model_base, data_dir, crop_ratio=2.5, anchor_keypoints=["l_paw", "r_paw"])
+    (pose / "cropzoom_coverage.json").write_text("stale")
+
+    assert run_to_end(pose, model_base) == 0
+
+    assert status_of(pose)["status"] == "COMPLETED"
+    log = (pose / "train_stdout.log").read_text()
+    assert "[LPA] nose: 100% of its labels inside the training crops" in log
+    assert "[LPA] tailbase: 0% of its labels inside the training crops" in log
+    assert "of the labels of tailbase are inside the training crops" in log
+    saved = json.loads((pose / "cropzoom_coverage.json").read_text())
+    assert saved["low"] == ["tailbase"]
+    assert saved["coverage"]["l_paw"] == 1.0
+
+
 def test_subset_detector_gets_its_label_file_from_the_pose_label_file(project, fake_litpose):
     """The detector predicts on its own keypoints (LP exits 1 on a label file with more), rewritten so new labels get boxes."""
     data_dir, model_base = project

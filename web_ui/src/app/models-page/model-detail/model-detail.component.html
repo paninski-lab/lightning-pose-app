@@ -10,6 +10,20 @@
         · Detector on {{ det.keypoints.join(", ") }}
       }
     </div>
+    @if (model.cropzoom_coverage?.low?.length) {
+      <div
+        role="alert"
+        class="alert alert-warning alert-soft text-sm py-2 mb-2"
+        data-testid="crop-coverage-warning"
+      >
+        Some labels fall outside the training crops:
+        @for (kp of model.cropzoom_coverage!.low; track kp; let last = $last) {
+          {{ kp }} ({{ coveragePercent(model.cropzoom_coverage!.coverage[kp]) }}
+          inside){{ last ? "." : "," }}
+        }
+        A larger crop size keeps them.
+      </div>
+    }
     @if (model.status?.error; as error) {
       <div role="alert" class="alert alert-error alert-soft text-sm py-2 mb-2">
         {{ error }}

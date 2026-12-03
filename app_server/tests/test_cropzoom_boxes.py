@@ -78,3 +78,36 @@ def test_training_boxes_match_lp_inference_boxes(thresh, box):
     want = stage(torch.from_numpy(xy), torch.from_numpy(conf), 1120, 1120).numpy().astype(np.int64)
     np.testing.assert_array_equal(got, want)
     assert fallback == stage.num_fallback
+
+
+def test_suggested_crop_size_holds_the_99th_percentile_frame_plus_a_margin():
+    from litpose_app.cropzoom import anchor_centres, needed_sides, suggest_crop_size
+
+    # One anchor pair per frame, centred at (100, 100); one labeled keypoint at distance d.
+    n = 200
+    xy = np.tile(np.array([[[90.0, 100.0], [110.0, 100.0]]]), (n, 1, 1))
+    centres = anchor_centres(xy, np.ones((n, 2)), 0.5)
+    d = np.arange(1, n + 1, dtype=float)  # needed side 2d: 2 .. 400
+    labels = np.stack([np.stack([100 + d, 100 + 0 * d], 1), np.stack([100 + 0 * d, 100 - d / 2], 1)], 1)
+    sides = needed_sides(labels, centres)
+    assert sides.tolist() == (2 * d).tolist()
+    # p99 of 2..400 is 396.02; * 1.1 = 435.6; up to a multiple of 32: 448.
+    assert suggest_crop_size(sides, None) == 448
+    # Never bigger than the frame (made even).
+    assert suggest_crop_size(sides, (301, 500)) == 300
+    assert suggest_crop_size(np.array([np.nan]), None) is None
+
+
+def test_label_coverage_is_the_share_of_each_keypoints_labels_inside_its_frames_box():
+    import pandas as pd
+
+    from litpose_app.cropzoom import label_coverage, low_coverage
+
+    columns = pd.MultiIndex.from_tuples([("s", kp, c) for kp in ("nose", "tail") for c in ("x", "y")])
+    labels = pd.DataFrame(
+        [[5, 5, 50, 50], [5, 5, 9, 9], [np.nan, np.nan, 5, 5]], index=["a", "b", "c"], columns=columns
+    )
+    boxes = pd.DataFrame([[0, 0, 10, 10]] * 3, index=["a", "b", "c"], columns=["x", "y", "h", "w"])
+    cov = label_coverage(labels, boxes)
+    assert cov == {"nose": 1.0, "tail": pytest.approx(2 / 3)}  # unlabeled nose in c doesn't count
+    assert low_coverage(cov) == ["tail"]

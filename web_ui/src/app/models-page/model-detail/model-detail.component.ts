@@ -52,6 +52,10 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
     return tabs;
   });
 
+  protected coveragePercent(share: number | undefined): string {
+    return share == null ? '?' : `${Math.floor(share * 100)}%`;
+  }
+
   protected configLabel = computed(() => {
     return this.selectedModel()?.model_kind === 'eks'
       ? 'ensemble.yaml'

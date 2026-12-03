@@ -27,6 +27,7 @@ import {
   EksSmoother,
   ModelListResponse,
   CropZoomConfig,
+  CropSizeSuggestion,
   ModelRecommendation,
 } from './modelconf';
 import { PROJECT_VIDEO_MP4_GLOB } from './project-video-paths';
@@ -735,6 +736,21 @@ export class SessionService {
       modelRelativePath,
     })) as { mean_confidence: Record<string, number> | null };
     return resp.mean_confidence;
+  }
+
+  /** A fixed crop size suggested from the labeled frames, and the expected label coverage. */
+  async suggestCropSize(request: {
+    detector: string;
+    labelFile: string | null;
+    anchorKeypoints: string[];
+    confidenceThresh: number;
+    cropSize: number | null;
+    cropRatio: number | null;
+  }): Promise<CropSizeSuggestion> {
+    return (await this.rpc.call('suggestCropSize', {
+      projectKey: this.getProjectKeyOrThrow(),
+      ...request,
+    })) as CropSizeSuggestion;
   }
 
   /** Start a background inference task for the given models and sessions, returning the task ID. */

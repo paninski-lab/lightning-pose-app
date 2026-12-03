@@ -95,6 +95,12 @@
             <div class="text-xs opacity-60">
               Crop and zoom, detector: {{ cz.detector }}
             </div>
+            @if (m.cropzoom_coverage?.low?.length) {
+              <div class="text-xs text-warning" data-testid="crop-coverage">
+                Labels outside the crops:
+                {{ m.cropzoom_coverage!.low.join(", ") }}
+              </div>
+            }
           }
         </td>
         <td>{{ u.createdAt | date }}</td>

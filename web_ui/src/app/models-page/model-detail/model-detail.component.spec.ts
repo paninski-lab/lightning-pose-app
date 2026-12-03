@@ -91,7 +91,9 @@ describe('ModelDetailComponent', () => {
     expect(tab?.textContent).toContain('Config');
 
     expect(compiled.textContent).toContain('config.yaml:');
-    expect(compiled.textContent).toContain('/mock/model/dir/test/model/config.yaml');
+    expect(compiled.textContent).toContain(
+      '/mock/model/dir/test/model/config.yaml',
+    );
 
     const pre = compiled.querySelector('pre.text-xs');
     expect(pre).toBeTruthy();
@@ -110,7 +112,9 @@ describe('ModelDetailComponent', () => {
 
     const compiled = fixture.nativeElement as HTMLElement;
     expect(compiled.textContent).toContain('ensemble.yaml:');
-    expect(compiled.textContent).toContain('/mock/model/dir/test/eks/ensemble.yaml');
+    expect(compiled.textContent).toContain(
+      '/mock/model/dir/test/eks/ensemble.yaml',
+    );
 
     const pre = compiled.querySelector('pre.text-xs');
     expect(pre?.textContent).toContain('smooth_param: 0.5');
@@ -138,5 +142,44 @@ describe('ModelDetailComponent', () => {
     const header = (fixture.nativeElement as HTMLElement).textContent!;
     expect(header).toContain('Crop and zoom, detector: det');
     expect(header).toContain("Detector model 'det' was not found");
+  });
+
+  it('warns when labels fall outside the training crops', () => {
+    const model = {
+      model_relative_path: 'pose',
+      model_kind: 'normal',
+      config: { model: { model_type: 'heatmap', losses_to_use: [] } },
+      cropzoom_config: {
+        detector: 'det',
+        crop_ratio: null,
+        crop_size: 256,
+        anchor_keypoints: [],
+        detector_confidence_thresh: 0.5,
+      },
+      status: { status: 'COMPLETED' },
+      cropzoom_coverage: {
+        coverage: { nose: 0.4, tailbase: 1 },
+        low: ['nose'],
+        min: 0.95,
+      },
+    };
+    fixture.componentRef.setInput('selectedModel', model);
+    fixture.detectChanges();
+    const warning = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="crop-coverage-warning"]',
+    );
+    expect(warning?.textContent).toContain('nose (40% inside)');
+    expect(warning?.textContent).not.toContain('tailbase');
+
+    fixture.componentRef.setInput('selectedModel', {
+      ...model,
+      cropzoom_coverage: { ...model.cropzoom_coverage, low: [] },
+    });
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelector(
+        '[data-testid="crop-coverage-warning"]',
+      ),
+    ).toBeNull();
   });
 });

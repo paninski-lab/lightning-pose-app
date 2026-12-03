@@ -47,6 +47,15 @@ MIN_ANCHORS = 2
 #: An anchor keypoint whose mean detector confidence on the labeled frames is below this
 #: is usually dropped from every box: worth a warning.
 LOW_CONFIDENCE = 0.1
+#: The suggested fixed crop size holds this percentile of the labeled frames' needed size,
+#: plus a margin, rounded up to a multiple of CROP_SIZE_STEP.
+CROP_SIZE_PERCENTILE = 99
+CROP_SIZE_MARGIN = 1.1
+CROP_SIZE_STEP = 32
+#: A keypoint with a smaller share of its labels inside the training crops gets a warning.
+MIN_COVERAGE = 0.95
+#: Per-keypoint share of labels inside the training crops, written by the crop step.
+COVERAGE_FILE = "cropzoom_coverage.json"
 
 
 class CropZoomConfig(BaseModel):
@@ -294,6 +303,96 @@ def anchor_boxes(
         prev = np.array([topleft[0], topleft[1], size, size], dtype=np.int64)
         boxes[i] = prev
     return boxes, fallback
+
+
+def anchor_centres(xy: np.ndarray, confidence: np.ndarray, thresh: float) -> np.ndarray:
+    """Each frame's box centre by the rule of ``anchor_boxes``; NaN before any frame has one."""
+    xy = np.asarray(xy, dtype=np.float32)
+    confidence = np.asarray(confidence, dtype=np.float32)
+    usable = np.isfinite(xy).all(axis=2)
+    if thresh > 0:
+        usable &= confidence >= np.float32(thresh)
+    min_anchors = min(MIN_ANCHORS, xy.shape[1])
+    centres = np.full((len(xy), 2), np.nan, dtype=np.float32)
+    prev = None
+    for i in range(len(xy)):
+        pts = xy[i][usable[i]]
+        if len(pts) >= min_anchors:
+            prev = pts.sum(axis=0) / np.float32(len(pts))
+        if prev is not None:
+            centres[i] = prev
+    return centres
+
+
+def keypoint_xy(df: pd.DataFrame, keypoints: list[str]) -> np.ndarray:
+    """(frames, keypoints, 2) x/y of a label or predictions file (NaN where unlabeled)."""
+    scorer = df.columns[0][0]
+    return np.stack(
+        [df[[(scorer, kp, "x"), (scorer, kp, "y")]].to_numpy(dtype=float) for kp in keypoints], axis=1
+    )
+
+
+def needed_sides(labels_xy: np.ndarray, centres: np.ndarray) -> np.ndarray:
+    """Per frame, the side of the square around ``centres`` that holds every labeled keypoint.
+
+    Twice the largest x or y distance from the centre to a labeled keypoint; NaN for a frame
+    without a centre or labels.
+    """
+    with np.errstate(invalid="ignore"):
+        dist = np.abs(labels_xy - centres[:, None, :]).max(axis=2)  # (frames, keypoints)
+    out = np.full(len(labels_xy), np.nan)
+    has = np.isfinite(dist).any(axis=1)
+    out[has] = 2 * np.nanmax(dist[has], axis=1)
+    return out
+
+
+def suggest_crop_size(sides: np.ndarray, frame_hw: tuple[int, int] | None) -> int | None:
+    """The suggested fixed crop size: the 99th percentile needed side + 10%, up to a multiple of 32.
+
+    Capped at the frame's smaller side (made even). None without any frame to go on.
+    """
+    sides = sides[np.isfinite(sides)]
+    if not len(sides):
+        return None
+    want = np.percentile(sides, CROP_SIZE_PERCENTILE) * CROP_SIZE_MARGIN
+    size = max(CROP_SIZE_STEP, int(np.ceil(want / CROP_SIZE_STEP)) * CROP_SIZE_STEP)
+    if frame_hw is not None:
+        cap = min(frame_hw)
+        size = min(size, cap - cap % 2)
+    return size
+
+
+def label_coverage(labels: pd.DataFrame, boxes: pd.DataFrame) -> dict[str, float]:
+    """Each keypoint's share of its labels inside the box of its frame (``x,y,h,w`` by frame)."""
+    keypoints = list(dict.fromkeys(c[1] for c in labels.columns if c[2] == "x"))
+    common = [i for i in labels.index if i in boxes.index]
+    xy = keypoint_xy(labels.loc[common], keypoints)
+    b = boxes.loc[common, ["x", "y", "h", "w"]].to_numpy(dtype=float)
+    x0, y0, h, w = (b[:, i][:, None] for i in range(4))
+    inside = (xy[..., 0] >= x0) & (xy[..., 0] < x0 + w) & (xy[..., 1] >= y0) & (xy[..., 1] < y0 + h)
+    labeled = np.isfinite(xy).all(axis=2)
+    return {
+        kp: float(inside[labeled[:, i], i].mean())
+        for i, kp in enumerate(keypoints)
+        if labeled[:, i].any()
+    }
+
+
+def low_coverage(coverage: dict[str, float]) -> list[str]:
+    return [kp for kp, share in coverage.items() if share < MIN_COVERAGE]
+
+
+def write_coverage(model_dir: Path, coverage: dict[str, float]) -> None:
+    tmp = model_dir / (COVERAGE_FILE + ".tmp")
+    tmp.write_text(json.dumps({"coverage": coverage, "low": low_coverage(coverage), "min": MIN_COVERAGE}))
+    os.replace(tmp, model_dir / COVERAGE_FILE)
+
+
+def read_coverage(model_dir: Path) -> dict | None:
+    try:
+        return json.loads((model_dir / COVERAGE_FILE).read_text())
+    except Exception:
+        return None
 
 
 def read_predictions(preds_csv: Path) -> pd.DataFrame:
