@@ -108,7 +108,6 @@
 @if (isDeleteDialogOpen()) {
   <app-model-delete-dialog
     [modelRelativePath]="inlineActionModel()?.model_relative_path ?? ''"
-    [poseModels]="poseModelsOnDeleted()"
     (done)="handleDeleteDialogDone($event)"
   ></app-model-delete-dialog>
 }

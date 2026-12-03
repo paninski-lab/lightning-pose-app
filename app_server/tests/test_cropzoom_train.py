@@ -58,10 +58,10 @@ def test_scheduler_launches_the_chain(tmp_path, monkeypatch):
     assert _status(pose) == {"status": "PREPARING_CROPS", "pid": 4242, "progress": None, "error": None}
 
 
-def _chain(tmp_path: Path, monkeypatch, predict_exit: int = 0):
+def _chain(tmp_path: Path, monkeypatch, predict_exit: int = 0, first_row=(100, 100, 120, 100, 110, 140)):
     """Run the chain with LP faked: predict writes predictions, LP's box stage is stubbed."""
     _labels(tmp_path, {
-        "labeled-data/a.png": [100, 100, 120, 100, 110, 140],
+        "labeled-data/a.png": list(first_row),
         "labeled-data/b.png": [300, 300, 320, 300, 310, 390],  # tail outside a 128 box
     })
     det = model(tmp_path, "det")
@@ -117,6 +117,26 @@ def test_chain_predicts_boxes_crops_then_trains(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "tail: 50.0% of labels inside the training crops" in out
     assert "nose: 100.0%" in out
+
+
+def test_chain_keeps_an_unlabeled_first_frame(tmp_path, monkeypatch):
+    # pandas reads an all-empty first row as the index name; LP keeps the row.
+    ret, calls, *_ = _chain(tmp_path, monkeypatch, first_row=[float("nan")] * 6)
+    assert ret == 0
+    assert [c[1] for c in calls] == ["predict", "crop", "train"]
+
+
+def test_each_labeled_frame_gets_its_own_box():
+    """Labeled frames aren't consecutive: one with too few confident anchors doesn't take the
+    previous image's box. Runs LP's real stage; skipped where LP isn't installed (CI)."""
+    pytest.importorskip("lightning_pose")
+    from litpose_app.cropzoom import CropZoomConfig
+
+    xy = np.array([[[100, 100], [120, 100], [110, 140]], [[300, 300], [320, 300], [310, 340]]], float)
+    confidence = np.array([[0.9, 0.9, 0.9], [0.9, 0.2, 0.9]])  # frame 2: one confident anchor
+    cz = CropZoomConfig(detector="det", crop_size=128, anchor_keypoints=["nose", "ear"])
+    boxes = lp_boxes.training_boxes(xy, confidence, KEYPOINTS, cz, (400, 600))
+    assert boxes[1].tolist() != boxes[0].tolist()
 
 
 def test_chain_failure_fails_the_model(tmp_path, monkeypatch):

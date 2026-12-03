@@ -30,11 +30,18 @@ def training_boxes(
         crop_width=cz.crop_size,
         confidence_thresh=cz.detector_confidence_thresh,
     )
-    boxes = stage(
-        torch.from_numpy(xy.astype(np.float32)),
-        torch.from_numpy(confidence.astype(np.float32)),
-        frame_hw[0],
-        frame_hw[1],
-    )
-    print(f"[LPA] {stage.num_fallback} frames had too few usable anchors and reused the previous box.")
-    return boxes.numpy().astype(np.int64)
+    # Labeled frames aren't consecutive video frames, so each gets its own box: LP's stage
+    # forward-fills a frame with too few confident anchors from the previous one, and after
+    # reset() from the full frame instead.
+    boxes, fallbacks = [], 0
+    for i in range(len(xy)):
+        stage.reset()
+        boxes.append(stage(
+            torch.from_numpy(xy[i : i + 1].astype(np.float32)),
+            torch.from_numpy(confidence[i : i + 1].astype(np.float32)),
+            frame_hw[0],
+            frame_hw[1],
+        ))
+        fallbacks += stage.num_fallback
+    print(f"[LPA] {fallbacks} frames had too few usable anchors and were cropped to the full frame.")
+    return torch.cat(boxes).numpy().astype(np.int64)

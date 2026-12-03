@@ -21,6 +21,8 @@ import pandas as pd
 import yaml
 from pydantic import BaseModel, model_validator
 
+from litpose_app.utils.fix_empty_first_row import fix_empty_first_row
+
 CROPZOOM_FILE = "cropzoom.yaml"
 DEFAULT_CONFIDENCE_THRESH = 0.5
 
@@ -105,7 +107,7 @@ def label_csv_path(config: dict) -> Path:
 
 
 def read_labels(csv: Path) -> pd.DataFrame:
-    return pd.read_csv(csv, header=[0, 1, 2], index_col=0)
+    return fix_empty_first_row(pd.read_csv(csv, header=[0, 1, 2], index_col=0))
 
 
 def keypoint_xy(df: pd.DataFrame, keypoints: list[str]) -> np.ndarray:

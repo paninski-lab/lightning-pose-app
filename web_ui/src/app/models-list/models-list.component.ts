@@ -2,7 +2,6 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
-  computed,
   inject,
   model,
   OnDestroy,
@@ -16,7 +15,6 @@ import {
   mc_util,
   ModelListResponse,
   ModelListResponseEntry,
-  poseModelsOn,
 } from '../modelconf';
 import { CdkListboxModule } from '@angular/cdk/listbox';
 import { ToastService } from '../toast.service';
@@ -210,13 +208,6 @@ export class ModelsListComponent implements OnInit, OnDestroy {
   }
 
   protected isDeleteDialogOpen = signal(false);
-  /** Crop-and-zoom pose models on the model about to be deleted. */
-  protected poseModelsOnDeleted = computed(() =>
-    poseModelsOn(
-      this.models().models,
-      this.inlineActionModel()?.model_relative_path ?? '',
-    ),
-  );
 
   protected handleRenameDialogDone(deleted: boolean) {
     this.isRenameDialogOpen.set(false);

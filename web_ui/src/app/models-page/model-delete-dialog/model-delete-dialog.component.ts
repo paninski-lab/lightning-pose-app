@@ -8,6 +8,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { SessionService } from '../../session.service';
+import { poseModelsOn } from '../../modelconf';
 import { ToastService } from '../../toast.service';
 import {
   AlertDialogComponent,
@@ -29,13 +30,21 @@ import {
 })
 export class ModelDeleteDialogComponent {
   modelRelativePath = input.required<string>();
-  /** Crop-and-zoom pose models that use this model as their detector. */
-  poseModels = input<string[]>([]);
   done = output<boolean>();
 
   protected deleteConfirmation = signal('');
   private sessionService = inject(SessionService);
   private toastService = inject(ToastService);
+  /** Crop-and-zoom pose models that use this model as their detector. */
+  protected poseModels = signal<string[]>([]);
+
+  constructor() {
+    void this.sessionService
+      .listModels()
+      .then((r) =>
+        this.poseModels.set(poseModelsOn(r.models, this.modelRelativePath())),
+      );
+  }
 
   protected closeDialog() {
     this.done.emit(false);
