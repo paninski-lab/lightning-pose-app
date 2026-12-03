@@ -7,6 +7,7 @@ from pathlib import Path
 
 import yaml
 
+from litpose_app import cropzoom
 from litpose_app.datatypes import ProjectPaths
 
 logger = logging.getLogger(__name__)
@@ -34,17 +35,66 @@ def _find_model_configs(model_dir: Path) -> list[Path]:
     return configs
 
 
+def _fix(cfg: Path, data: dict, paths: ProjectPaths) -> bool:
+    """Fix one parsed model config in place for the project's current folders. Returns whether it changed.
+
+    - Ordinary models: data_dir is the project data folder; video_dir moves with it.
+    - A crop-and-zoom pose model (cropzoom.yaml) that has trained: its paths point into its
+      detector's current folder (cropped images and labels). Untrained, or with its
+      detector gone, it is left alone.
+    - A detector on a keypoint subset (detector.yaml): its label file is in its own folder.
+    """
+    data_section = data.get("data")
+    if not isinstance(data_section, dict):
+        return False
+    model_dir = cfg.parent
+
+    cz = cropzoom.read_cropzoom(model_dir)
+    if cz is not None:
+        det_dir = paths.model_dir / cz.detector
+        if not (det_dir / "config.yaml").is_file():
+            return False
+        return cropzoom.repoint_pose_config(data, det_dir, paths.data_dir)
+
+    changed = False
+    if "data_dir" in data_section and data_section["data_dir"] != str(paths.data_dir):
+        old_data_dir = data_section["data_dir"]
+        new_data_dir = str(paths.data_dir)
+        data_section["data_dir"] = new_data_dir
+        changed = True
+        logger.info("Updated data_dir: %s -> %s in %s", old_data_dir, new_data_dir, cfg)
+
+        old_video_dir = data_section.get("video_dir")
+        if old_video_dir is not None:
+            try:
+                relative_suffix = Path(old_video_dir).relative_to(Path(old_data_dir))
+                new_video_dir = str(paths.data_dir / relative_suffix)
+                data_section["video_dir"] = new_video_dir
+                logger.info(
+                    "Updated video_dir: %s -> %s in %s", old_video_dir, new_video_dir, cfg
+                )
+            except ValueError:
+                logger.warning(
+                    "Could not migrate video_dir %r in %s: not relative to old data_dir %r",
+                    old_video_dir,
+                    cfg,
+                    old_data_dir,
+                )
+
+    if (model_dir / cropzoom.DETECTOR_FILE).is_file():
+        labels = str(model_dir / cropzoom.DETECTOR_LABELS)
+        if data_section.get("csv_file") != labels:
+            data_section["csv_file"] = labels
+            changed = True
+    return changed
+
+
 def needs_migration(paths: ProjectPaths) -> bool:
-    """Return True if any model config.yaml has a stale data_dir that doesn't match the project."""
+    """Return True if any model config.yaml names stale folders (see ``_fix``)."""
     for cfg in _find_model_configs(paths.model_dir):
         try:
             data = yaml.safe_load(cfg.read_text())
-            if not isinstance(data, dict):
-                continue
-            data_section = data.get("data", {})
-            if not isinstance(data_section, dict):
-                continue
-            if data_section.get("data_dir") != str(paths.data_dir):
+            if isinstance(data, dict) and _fix(cfg, data, paths):
                 return True
         except Exception:
             continue
@@ -52,45 +102,13 @@ def needs_migration(paths: ProjectPaths) -> bool:
 
 
 def migrate(paths: ProjectPaths) -> None:
-    """Update data_dir and video_dir in each model config.yaml to match the current project data_dir."""
+    """Point each model config.yaml at the project's current folders (see ``_fix``)."""
     for cfg in _find_model_configs(paths.model_dir):
         try:
-            text = cfg.read_text()
-            data = yaml.safe_load(text)
+            data = yaml.safe_load(cfg.read_text())
             if not isinstance(data, dict):
                 continue
-            data_section = data.get("data")
-            if not isinstance(data_section, dict):
-                continue
-            if "data_dir" not in data_section:
-                continue
-
-            old_data_dir = data_section["data_dir"]
-            new_data_dir = str(paths.data_dir)
-
-            if old_data_dir == new_data_dir:
-                continue
-
-            data_section["data_dir"] = new_data_dir
-            logger.info("Updated data_dir: %s -> %s in %s", old_data_dir, new_data_dir, cfg)
-
-            old_video_dir = data_section.get("video_dir")
-            if old_video_dir is not None:
-                try:
-                    relative_suffix = Path(old_video_dir).relative_to(Path(old_data_dir))
-                    new_video_dir = str(paths.data_dir / relative_suffix)
-                    data_section["video_dir"] = new_video_dir
-                    logger.info(
-                        "Updated video_dir: %s -> %s in %s", old_video_dir, new_video_dir, cfg
-                    )
-                except ValueError:
-                    logger.warning(
-                        "Could not migrate video_dir %r in %s: not relative to old data_dir %r",
-                        old_video_dir,
-                        cfg,
-                        old_data_dir,
-                    )
-
-            cfg.write_text(yaml.dump(data, default_flow_style=False, sort_keys=False))
+            if _fix(cfg, data, paths):
+                cfg.write_text(yaml.dump(data, default_flow_style=False, sort_keys=False))
         except Exception:
             logger.exception("Failed to fix config data dirs for %s", cfg)

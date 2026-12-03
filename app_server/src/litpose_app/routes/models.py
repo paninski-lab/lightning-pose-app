@@ -17,8 +17,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from litpose_app import deps
+from litpose_app import cropzoom, deps
 from litpose_app.calibration_paths import project_has_calibrations
+from litpose_app.cropzoom import CropZoomConfig
 from litpose_app.datatypes import Project
 from litpose_app.deps import ProjectInfoGetter
 from litpose_app.project import ProjectUtil
@@ -35,6 +36,8 @@ StatusLiteral = Literal[
     "STARTED",
     "TRAINING",
     "EVALUATING",
+    # LPA's own: making a crop-and-zoom pose model's training crops (before litpose train).
+    "PREPARING_CROPS",
     "COMPLETED",
     "FAILED",
     "CANCELED",
@@ -55,6 +58,8 @@ class TrainStatus(BaseModel):
     status: StatusLiteral
     pid: int | None = None
     progress: DetailedTrainStatus | None = None
+    # Set by LPA when it fails a task before or around LP (for example a deleted detector).
+    error: str | None = None
 
 
 class CreateTrainTaskRequest(BaseModel):
@@ -64,6 +69,10 @@ class CreateTrainTaskRequest(BaseModel):
     modelName: str = Field(..., min_length=1)
     # YAML as string, but we store it verbatim; client may send object -> we will stringify if needed
     configYaml: str
+    # A crop-and-zoom pose model: trained on crops made by this detector model.
+    cropzoom: CropZoomConfig | None = None
+    # A detector trained on these project keypoints only (LPA writes its label file).
+    detectorKeypoints: list[str] | None = None
 
 
 class CreateTrainTaskResponse(BaseModel):
@@ -80,6 +89,9 @@ class ModelListResponseEntry(BaseModel):
     model_kind: Literal['normal', 'eks'] = 'normal'
     config: dict | None
     ensemble_config: dict | None = None
+    # cropzoom.yaml of a crop-and-zoom pose model; detector.yaml of a keypoint-subset detector.
+    cropzoom_config: dict | None = None
+    detector_config: dict | None = None
     status: TrainStatus | None = None
 
 
@@ -136,10 +148,39 @@ def create_train_task(
             detail="Model already exists.",
         )
 
+    config_yaml = request.configYaml
+    if request.cropzoom is not None or request.detectorKeypoints is not None:
+        if len(project.config.view_names or []) > 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Crop and zoom is for single-view projects only.",
+            )
+        if request.cropzoom is not None and request.detectorKeypoints is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A crop-and-zoom pose model can't also be a detector.",
+            )
+    if request.cropzoom is not None:
+        _check_cropzoom_pose_model(project, model_dir, request.cropzoom, config_yaml)
+    detector: cropzoom.DetectorConfig | None = None
+    if request.detectorKeypoints is not None:
+        detector, config_yaml = _detector_subset_config(
+            project, model_dir, request.detectorKeypoints, config_yaml
+        )
+
     model_dir.mkdir(parents=True, exist_ok=False)
 
     # Save config.yaml
-    (model_dir / "config.yaml").write_text(request.configYaml)
+    (model_dir / "config.yaml").write_text(config_yaml)
+    if request.cropzoom is not None:
+        cropzoom.write_cropzoom(model_dir, request.cropzoom)
+    if detector is not None:
+        cropzoom.write_detector(model_dir, detector)
+        cropzoom.write_detector_labels(
+            cropzoom.label_csv_path(yaml.safe_load(request.configYaml)),
+            detector.keypoints,
+            model_dir / cropzoom.DETECTOR_LABELS,
+        )
 
     # Create initial train_status.json
     status_path = model_dir / "train_status.json"
@@ -151,6 +192,127 @@ def create_train_task(
     (model_dir / "train_stderr.log").touch(exist_ok=True)
 
     return CreateTrainTaskResponse(ok=True)
+
+
+def _bad_request(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+
+
+def _parse_config(config_yaml: str) -> dict:
+    try:
+        config = yaml.safe_load(config_yaml)
+    except yaml.YAMLError as e:
+        raise _bad_request(f"configYaml is not valid YAML: {e}")
+    if not isinstance(config, dict):
+        raise _bad_request("configYaml is not a mapping.")
+    return config
+
+
+def _is_context(config: dict) -> bool:
+    return str((config.get("model") or {}).get("model_type", "")).endswith("_mhcrnn")
+
+
+def iter_model_dirs(model_base: Path) -> Iterator[Path]:
+    """Model folders (with config.yaml or ensemble.yaml) up to two levels deep, as listModels finds them."""
+    if not model_base.is_dir():
+        return
+    for child in sorted(p for p in model_base.iterdir() if p.is_dir()):
+        if (child / "config.yaml").is_file() or (child / "ensemble.yaml").is_file():
+            yield child
+            continue
+        for grandchild in sorted(p for p in child.iterdir() if p.is_dir()):
+            if (grandchild / "config.yaml").is_file() or (grandchild / "ensemble.yaml").is_file():
+                yield grandchild
+
+
+def _check_cropzoom_pose_model(
+    project: Project, model_dir: Path, cz: cropzoom.CropZoomConfig, config_yaml: str
+) -> None:
+    """Refuse a crop-and-zoom pose model that LP could not train or run."""
+    model_base = Path(project.paths.model_dir).resolve()
+    det_dir = cropzoom.detector_dir(model_base, cz)
+    try:
+        det_dir.relative_to(model_base)
+    except ValueError:
+        raise _bad_request("Invalid detector model name.")
+    if det_dir == model_dir:
+        raise _bad_request("A model can't be its own detector.")
+    det_config_path = det_dir / "config.yaml"
+    if not det_config_path.is_file() or (det_dir / "ensemble.yaml").is_file():
+        raise _bad_request(f"Detector model '{cz.detector}' was not found.")
+    if cropzoom.read_cropzoom(det_dir) is not None:
+        raise _bad_request("A crop-and-zoom pose model can't be a detector.")
+    det_config = yaml.safe_load(det_config_path.read_text()) or {}
+    if _is_context(det_config):
+        raise _bad_request("The detector can't be a context model (LP's --detector does not support them).")
+    if not isinstance((det_config.get("data") or {}).get("csv_file"), str):
+        raise _bad_request("The detector must be a single-view model.")
+    if cropzoom.read_status(det_dir) in ("FAILED", "CANCELED"):
+        raise _bad_request(f"Detector model '{cz.detector}' did not finish training.")
+    det_keypoints = (det_config.get("data") or {}).get("keypoint_names") or []
+    unknown = [kp for kp in cz.anchor_keypoints if kp not in det_keypoints]
+    if unknown:
+        raise _bad_request(f"The detector has no keypoint {', '.join(unknown)}.")
+
+    config = _parse_config(config_yaml)
+    if _is_context(config):
+        raise _bad_request("A crop-and-zoom pose model can't be a context model.")
+    if (config.get("model") or {}).get("losses_to_use"):
+        raise _bad_request("A crop-and-zoom pose model is supervised only (no unsupervised losses).")
+
+    for other in iter_model_dirs(model_base):
+        other_cz = cropzoom.read_cropzoom(other)
+        if other_cz is None or cropzoom.detector_dir(model_base, other_cz) != det_dir:
+            continue
+        if not other_cz.same_box(cz):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Pose model '{other.relative_to(model_base).as_posix()}' already uses detector "
+                    f"'{cz.detector}' with another box setting. A detector has one box setting, "
+                    "because LP writes the crops into the detector's folder."
+                ),
+            )
+
+
+def _detector_subset_config(
+    project: Project, model_dir: Path, keypoints: list[str], config_yaml: str
+) -> tuple[cropzoom.DetectorConfig | None, str]:
+    """The detector.yaml and config for a detector trained on some of the project's keypoints.
+
+    The config's label file becomes the detector's own label file in its folder.
+    Choosing every keypoint is an ordinary model (no detector.yaml).
+    """
+    project_keypoints = list(project.config.keypoint_names or [])
+    if not keypoints:
+        raise _bad_request("Choose at least one keypoint for the detector.")
+    unknown = [kp for kp in keypoints if kp not in project_keypoints]
+    if unknown:
+        raise _bad_request(f"Not a project keypoint: {', '.join(unknown)}.")
+    if len(keypoints) < 2:
+        raise _bad_request("A detector needs at least 2 keypoints to make a box.")
+    # Project order, so the label file's columns are in a stable order.
+    keypoints = [kp for kp in project_keypoints if kp in keypoints]
+    if keypoints == project_keypoints:
+        return None, config_yaml
+    config = _parse_config(config_yaml)
+    try:
+        source = cropzoom.label_csv_path(config)
+    except ValueError as e:
+        raise _bad_request(str(e))
+    if not source.is_file():
+        raise _bad_request(f"Label file {source} was not found.")
+    data = config.setdefault("data", {})
+    label_file = data["csv_file"]
+    data["csv_file"] = str(model_dir / cropzoom.DETECTOR_LABELS)
+    data["keypoint_names"] = keypoints
+    data["num_keypoints"] = len(keypoints)
+    if data.get("columns_for_singleview_pca") is not None:
+        data["columns_for_singleview_pca"] = list(range(len(keypoints)))
+    return (
+        cropzoom.DetectorConfig(keypoints=keypoints, label_file=label_file),
+        yaml.safe_dump(config, default_flow_style=False, sort_keys=False),
+    )
 
 
 class ListModelsRequest(BaseModel):
@@ -214,6 +376,21 @@ def read_models_l1_from_base(
             except Exception:
                 logger.exception("Failed to read config.yaml for %s", child_path)
 
+        cropzoom_config = None
+        detector_config = None
+        for name, setter in ((cropzoom.CROPZOOM_FILE, "cz"), (cropzoom.DETECTOR_FILE, "det")):
+            path = child_path / name
+            if path.is_file():
+                try:
+                    loaded = yaml.safe_load(path.read_text())
+                except Exception:
+                    logger.exception("Failed to read %s for %s", name, child_path)
+                    loaded = None
+                if setter == "cz":
+                    cropzoom_config = loaded
+                else:
+                    detector_config = loaded
+
         if status_path.is_file():
             try:
                 content = status_path.read_text()
@@ -228,6 +405,8 @@ def read_models_l1_from_base(
             model_kind=model_kind,
             config=config,
             ensemble_config=ensemble_config,
+            cropzoom_config=cropzoom_config,
+            detector_config=detector_config,
             status=status,
         )
 
@@ -359,7 +538,38 @@ def rename_model(
     assert os.path.normpath(model_dir).startswith(
         os.path.normpath(project.paths.model_dir)
     )
-    shutil.move(model_dir, project.paths.model_dir / request.newModelName)
+    new_dir = project.paths.model_dir / request.newModelName
+    shutil.move(model_dir, new_dir)
+    _update_references(
+        Path(project.paths.model_dir),
+        Path(project.paths.data_dir),
+        Path(request.modelRelativePath).as_posix(),
+        Path(request.newModelName).as_posix(),
+    )
+
+
+def _update_references(model_base: Path, data_dir: Path, old: str, new: str) -> None:
+    """After a rename, point EKS models and crop-and-zoom pose models at the model's new name."""
+    new_dir = (model_base / new).resolve()
+    for d in iter_model_dirs(model_base):
+        ensemble_path = d / "ensemble.yaml"
+        if ensemble_path.is_file():
+            ens = yaml.safe_load(ensemble_path.read_text()) or {}
+            members = ens.get("members") or []
+            if any(Path(m.get("id", "")).as_posix() == old for m in members):
+                ens["members"] = [
+                    {**m, "id": new} if Path(m.get("id", "")).as_posix() == old else m
+                    for m in members
+                ]
+                ensemble_path.write_text(yaml.dump(ens, default_flow_style=False))
+        cz = cropzoom.read_cropzoom(d)
+        if cz is None or Path(cz.detector).as_posix() != old:
+            continue
+        cropzoom.write_cropzoom(d, cz.model_copy(update={"detector": new}))
+        config_path = d / "config.yaml"
+        config = yaml.safe_load(config_path.read_text()) or {}
+        if cropzoom.repoint_pose_config(config, new_dir, data_dir):
+            config_path.write_text(yaml.dump(config, default_flow_style=False, sort_keys=False))
 
 
 _TRAIN_TERMINAL = {"COMPLETED", "FAILED", "CANCELED"}

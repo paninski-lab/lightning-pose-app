@@ -110,3 +110,87 @@ def test_migrate_no_video_dir_field(tmp_path):
     result = yaml.safe_load((model_dir / "config.yaml").read_text())
     assert result["data"]["data_dir"] == str(tmp_path)
     assert "video_dir" not in result["data"]
+
+
+# --- Crop and zoom -----------------------------------------------------------------------
+# A trained crop-and-zoom pose model's config points into its detector's folder
+# (litpose train --detector_model saves it so). A moved project keeps them working.
+
+
+def _cropzoom_project(tmp_path: Path, old_root: str = "/old/project"):
+    from litpose_app.cropzoom import CropZoomConfig, DetectorConfig, write_cropzoom, write_detector
+
+    models = tmp_path / "models"
+    det = models / "det"
+    det.mkdir(parents=True)
+    det_config = {
+        "data": {
+            "data_dir": old_root,
+            "video_dir": f"{old_root}/videos",
+            "csv_file": f"{old_root}/models/det/detector_labels.csv",
+        }
+    }
+    (det / "config.yaml").write_text(yaml.dump(det_config, sort_keys=False))
+    write_detector(det, DetectorConfig(keypoints=["a", "b"], label_file="CollectedData.csv"))
+
+    pose = models / "pose"
+    pose.mkdir()
+    old_det = f"{old_root}/models/det"
+    pose_config = {
+        "data": {
+            "data_dir": f"{old_det}/cropped_images",
+            "video_dir": f"{old_det}/cropped_videos",
+            "csv_file": f"{old_det}/image_preds/CollectedData.csv/cropped_CollectedData.csv",
+        },
+        "eval": {"test_videos_directory": f"{old_det}/cropped_videos"},
+    }
+    (pose / "config.yaml").write_text(yaml.dump(pose_config, sort_keys=False))
+    write_cropzoom(pose, CropZoomConfig(detector="det", crop_ratio=2.0))
+    return det, pose
+
+
+def test_moved_project_points_crop_and_zoom_models_at_the_current_detector(tmp_path):
+    det, pose = _cropzoom_project(tmp_path)
+    paths = ProjectPaths(data_dir=tmp_path)
+    assert needs_migration(paths) is True
+
+    migrate(paths)
+
+    pose_cfg = yaml.safe_load((pose / "config.yaml").read_text())
+    assert pose_cfg["data"] == {
+        "data_dir": str(det / "cropped_images"),
+        "video_dir": str(det / "cropped_videos"),
+        "csv_file": str(det / "image_preds" / "CollectedData.csv" / "cropped_CollectedData.csv"),
+    }
+    assert pose_cfg["eval"]["test_videos_directory"] == str(det / "cropped_videos")
+    det_cfg = yaml.safe_load((det / "config.yaml").read_text())
+    assert det_cfg["data"]["data_dir"] == str(tmp_path)
+    assert det_cfg["data"]["csv_file"] == str(det / "detector" / "detector_labels.csv")
+    # Nothing left to do; a crop-and-zoom pose model is not "stale" for pointing at its detector.
+    assert needs_migration(paths) is False
+
+
+def test_untrained_crop_and_zoom_model_is_left_alone(tmp_path):
+    from litpose_app.cropzoom import CropZoomConfig, write_cropzoom
+
+    pose = tmp_path / "models" / "pose"
+    pose.mkdir(parents=True)
+    _write_config(pose / "config.yaml", str(tmp_path), video_dir=str(tmp_path / "videos"))
+    write_cropzoom(pose, CropZoomConfig(detector="det", crop_ratio=2.0))
+    paths = ProjectPaths(data_dir=tmp_path)
+    assert needs_migration(paths) is False
+    migrate(paths)
+    assert yaml.safe_load((pose / "config.yaml").read_text())["data"]["data_dir"] == str(tmp_path)
+
+
+def test_crop_and_zoom_model_with_its_detector_gone_is_not_pointed_at_the_project(tmp_path):
+    """Its crops are gone with the detector; the project's full frames would be the wrong data."""
+    det, pose = _cropzoom_project(tmp_path)
+    import shutil
+
+    shutil.rmtree(det)
+    before = (pose / "config.yaml").read_text()
+    paths = ProjectPaths(data_dir=tmp_path)
+    assert needs_migration(paths) is False
+    migrate(paths)
+    assert (pose / "config.yaml").read_text() == before

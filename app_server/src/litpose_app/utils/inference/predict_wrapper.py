@@ -1,4 +1,9 @@
-"""Wrapper around litpose predict that retries with a smaller batch size on CUDA OOM."""
+"""Wrapper around litpose predict that retries with a smaller batch size on CUDA OOM.
+
+The batch size goes in LP's ``--batch_size`` (LP 2.4.0+), which sets the video sequence
+length for base and context models. ``--overrides`` is not used: LP refuses it together
+with ``--detector`` (crop and zoom).
+"""
 
 from __future__ import annotations
 
@@ -42,14 +47,13 @@ def main() -> None:
 
     fake = args.fake
 
-    # Identify model_dir to determine the correct override flag and cache key
+    # Identify model_dir to determine the cache key
     model_dir_path = None
     for arg in litpose_args:
         if not arg.startswith("-"):
             model_dir_path = arg
             break
 
-    override_flag = "dali.base.predict.sequence_length"
     backbone = "unknown"
     is_context = False
 
@@ -68,12 +72,9 @@ def main() -> None:
                 model_type = config.get("model", {}).get("model_type", "")
                 if isinstance(model_type, str) and model_type.endswith("_mhcrnn"):
                     is_context = True
-                    override_flag = "dali.context.predict.sequence_length"
-                    print(f"--- Detected context model, using {override_flag} ---")
-                else:
-                    print(f"--- Using standard flag {override_flag} ---")
+                    print("--- Detected context model ---")
             except ImportError:
-                print("Warning: 'yaml' module not found. Defaulting to dali.base.predict.sequence_length.")
+                print("Warning: 'yaml' module not found; batch sizes are cached as 'unknown'.")
             except Exception as e:
                 print(f"Warning: Could not read config.yaml at {config_path}: {e}")
 
@@ -101,8 +102,7 @@ def main() -> None:
         # Add litpose-specific arguments
         cmd.extend(litpose_args)
 
-        # Add batch size override
-        cmd.append(f"--overrides={override_flag}={batch_size}")
+        cmd += ["--batch_size", str(batch_size)]
 
         print(f"--- Running prediction with batch size {batch_size} ---")
         print(f"Command: {' '.join(cmd)}")

@@ -24,8 +24,7 @@ def run_wrapper(wrapper_path, model_dir, extra_args=None):
     if extra_args is None:
         extra_args = []
 
-    # We use conda run -n lp to ensure 'yaml' is available in the wrapper
-    cmd = ["conda", "run", "-n", "lp", sys.executable, wrapper_path, "--fake", model_dir, "dummy_video.mp4"] + extra_args
+    cmd = [sys.executable, wrapper_path, "--fake", model_dir, "dummy_video.mp4"] + extra_args
 
     result = subprocess.run(
         cmd,
@@ -38,15 +37,14 @@ def run_wrapper(wrapper_path, model_dir, extra_args=None):
 def test_normal_model_flag(tmp_path, wrapper_paths):
     model_dir = create_model_dir(tmp_path, "normal_model", "heatmap")
     result = run_wrapper(wrapper_paths["wrapper"], model_dir)
-    assert "Using standard flag dali.base.predict.sequence_length" in result.stdout
-    assert "dali.base.predict.sequence_length=96" in result.stdout
+    assert "--batch_size 96" in result.stdout
+    assert "--overrides" not in result.stdout
     assert result.returncode == 0
 
 def test_context_model_flag(tmp_path, wrapper_paths):
     model_dir = create_model_dir(tmp_path, "context_model", "heatmap_mhcrnn")
     result = run_wrapper(wrapper_paths["wrapper"], model_dir)
-    assert "Detected context model, using dali.context.predict.sequence_length" in result.stdout
-    assert "dali.context.predict.sequence_length=96" in result.stdout
+    assert "--batch_size 96" in result.stdout
     assert result.returncode == 0
 
 def test_oom_retry_logic_with_context(tmp_path, wrapper_paths):
@@ -56,8 +54,8 @@ def test_oom_retry_logic_with_context(tmp_path, wrapper_paths):
     assert "Detected CUDA out of memory with batch size 16" in result.stdout
     assert "Retrying with batch size 8" in result.stdout
     assert "Success with batch size 8" in result.stdout
-    assert "dali.context.predict.sequence_length=16" in result.stdout
-    assert "dali.context.predict.sequence_length=8" in result.stdout
+    assert "--batch_size 16" in result.stdout
+    assert "--batch_size 8" in result.stdout
 
 def test_non_oom_error_stops_retry(tmp_path, wrapper_paths):
     model_dir = create_model_dir(tmp_path, "normal_model", "heatmap")
@@ -99,3 +97,15 @@ def test_caching_logic(tmp_path, wrapper_paths):
     # Clean up
     if os.path.exists(cache_file):
         os.remove(cache_file)
+
+
+def test_crop_and_zoom_options_pass_through(tmp_path, wrapper_paths):
+    """LP refuses --overrides with --detector, so the batch size goes in --batch_size (LP 2.4.0+)."""
+    model_dir = create_model_dir(tmp_path, "pose", "heatmap")
+    result = run_wrapper(
+        wrapper_paths["wrapper"], model_dir,
+        ["--initial_batch_size", "8", "--detector", str(tmp_path / "det"), "--crop_ratio", "2.0"],
+    )
+    assert result.returncode == 0, result.stdout
+    assert f"--detector {tmp_path / 'det'} --crop_ratio 2.0 --batch_size 8" in result.stdout
+    assert "--overrides" not in result.stdout

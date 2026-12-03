@@ -13,25 +13,10 @@ def main() -> None:
     parser.add_argument("model_dir", help="Path to the model directory")
     parser.add_argument("video_paths", nargs="*", help="Paths to video files")
     parser.add_argument("--skip_viz", action="store_true", help="Skip visualization")
-    parser.add_argument("--overrides", help="Hydra-style overrides")
+    parser.add_argument("--batch_size", type=int, default=64)
 
     args, unknown = parser.parse_known_args()
-
-    # Extract batch size from overrides if present
-    batch_size = 64  # Default
-    if args.overrides:
-        # dali.base.predict.sequence_length or dali.context.predict.sequence_length
-        for flag in ["dali.base.predict.sequence_length=", "dali.context.predict.sequence_length="]:
-            if flag in args.overrides:
-                try:
-                    parts = args.overrides.split(flag)
-                    if len(parts) > 1:
-                        # Split by comma or space in case there are other overrides
-                        val_str = parts[1].split(",")[0].split()[0]
-                        batch_size = int(val_str)
-                        break
-                except (ValueError, IndexError):
-                    pass
+    batch_size = args.batch_size
 
     print(f"DEBUG: fake_predict.py called with batch_size={batch_size}")
 
