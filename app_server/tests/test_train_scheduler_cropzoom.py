@@ -186,8 +186,8 @@ def test_coverage_gate_logs_each_keypoint_and_warns_without_failing(project, fak
 
     assert status_of(pose)["status"] == "COMPLETED"
     log = (pose / "train_stdout.log").read_text()
-    assert "[LPA] nose: 100% of its labels inside the training crops" in log
-    assert "[LPA] tailbase: 0% of its labels inside the training crops" in log
+    assert "[LPA] nose: 100.0% of its labels inside the training crops" in log
+    assert "[LPA] tailbase: 0.0% of its labels inside the training crops" in log
     assert "of the labels of tailbase are inside the training crops" in log
     saved = json.loads((pose / "cropzoom_coverage.json").read_text())
     assert saved["low"] == ["tailbase"]

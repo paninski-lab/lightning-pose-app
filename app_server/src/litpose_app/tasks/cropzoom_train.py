@@ -116,7 +116,7 @@ def run(model_dir: Path, det_dir: Path) -> int:
             cropzoom.read_predictions(pose_csv), pd.read_csv(preds_dir / "bbox.csv", index_col=0)
         )
         for kp, share in coverage.items():
-            print(f"[LPA] {kp}: {share:.0%} of its labels inside the training crops", flush=True)
+            print(f"[LPA] {kp}: {share:.1%} of its labels inside the training crops", flush=True)
         low = cropzoom.low_coverage(coverage)
         if low:
             print(
