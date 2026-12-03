@@ -705,11 +705,12 @@ describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
     views = ['top'],
     lpVersion: string | null = '2.4.4',
     models = MODELS,
+    keypoints = KEYPOINTS,
   ) {
     const session = makeSessionServiceMock(DEFAULT_CONFIG);
     session.listModels.and.returnValue(Promise.resolve({ models }));
     session.createTrainingTask.and.returnValue(Promise.resolve());
-    const fixture = await createComponent(views, session, KEYPOINTS, lpVersion);
+    const fixture = await createComponent(views, session, keypoints, lpVersion);
     await fixture.whenStable();
     fixture.detectChanges();
     const component = fixture.componentInstance;
@@ -761,6 +762,23 @@ describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
     ).map((o) => o.value);
     // Context, EKS, failed and crop-and-zoom models can't be detectors.
     expect(options).toEqual(['', 'det', 'det_training', 'det2']);
+  });
+
+  it('offers a detector trained outside the app only when it has a checkpoint', async () => {
+    // No train_status.json: copied in after training with the CLI, or never trained.
+    const noStatus = (name: string, hasCheckpoint: boolean) => ({
+      ...model(name),
+      status: null,
+      has_checkpoint: hasCheckpoint,
+    });
+    const { fixture } = await open(['top'], '2.4.4', [
+      noStatus('cli_trained', true),
+      noStatus('never_trained', false),
+    ]);
+    const options = Array.from(
+      q<HTMLSelectElement>(fixture, 'Detector')!.options,
+    ).map((o) => o.value);
+    expect(options).toEqual(['', 'cli_trained']);
   });
 
   it('with a detector: box options, supervised non-context model only, and the setting is sent', async () => {
@@ -849,6 +867,45 @@ describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
     expect(session.createTrainingTask.calls.mostRecent().args[2]).toEqual({
       detectorKeypoints: ['r_paw', 'tailbase'],
     });
+  });
+
+  it("checks horizontal flip pairs on the detector's keypoints when it trains on some only", async () => {
+    const { fixture } = await open(['top'], '2.4.4', MODELS, [
+      'nose',
+      'paw_left',
+      'paw_right',
+      'tailbase',
+    ]);
+    const hflip = async () => {
+      fixture.componentInstance.handleTabClick('training');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      return q<HTMLInputElement>(fixture, 'Horizontal flip')!;
+    };
+    const general = () => {
+      fixture.componentInstance.handleTabClick('general');
+      fixture.detectChanges();
+    };
+    expect((await hflip()).disabled).toBeFalse();
+
+    general();
+    q<HTMLInputElement>(fixture, 'Train on some keypoints only')!.click();
+    fixture.detectChanges();
+    for (const kp of ['nose', 'paw_right']) {
+      q<HTMLInputElement>(fixture, `Detector keypoint ${kp}`)!.click();
+    }
+    fixture.detectChanges();
+    const box = await hflip();
+    expect(box.disabled).toBeTrue();
+    expect(box.closest('[data-tip]')!.getAttribute('data-tip')).toContain(
+      'paw_left',
+    );
+
+    general();
+    q<HTMLInputElement>(fixture, 'Train on some keypoints only')!.click();
+    fixture.detectChanges();
+    expect((await hflip()).disabled).toBeFalse();
   });
 
   it('a detector needs at least two keypoints', async () => {

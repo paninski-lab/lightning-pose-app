@@ -207,10 +207,10 @@ def _next_launchable(base: Path) -> Path | None:
         if cz is None:
             return d
         det_dir = cropzoom.detector_dir(base, cz)
-        det_status = cropzoom.read_status(det_dir)
-        if det_status == "COMPLETED":
+        det_status = cropzoom.detector_status(det_dir)
+        if det_status == "COMPLETED" and (det_dir / "config.yaml").is_file():
             return d
-        if det_status in ("FAILED", "CANCELED") or not (det_dir / "config.yaml").is_file():
+        if det_status in ("FAILED", "CANCELED", cropzoom.UNTRAINED) or not (det_dir / "config.yaml").is_file():
             _fail(d, cropzoom.detector_problem(base, cz) or f"Detector model '{cz.detector}' can't be used.")
         # Otherwise the detector is still pending or training: wait.
     return None

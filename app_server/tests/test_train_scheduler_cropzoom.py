@@ -246,3 +246,29 @@ def test_preparing_crops_with_a_dead_process_is_marked_failed(project):
     (pose / "train_status.json").write_text(json.dumps({"status": "PREPARING_CROPS", "pid": 2**22 + 12345}))
     train_scheduler._mark_defunct_failed(model_base, "proj")
     assert status_of(pose)["status"] == "FAILED"
+
+
+def test_detector_trained_outside_the_app_runs_when_it_has_a_checkpoint(project):
+    """A detector copied in (trained with the CLI) has no train_status.json; a checkpoint means it trained."""
+    data_dir, model_base = project
+    det = make_model(model_base, data_dir, "det", "COMPLETED")
+    (det / "train_status.json").unlink()
+    ckpt = det / "tb_logs" / "test" / "version_0" / "checkpoints"
+    ckpt.mkdir(parents=True)
+    (ckpt / "epoch=9-step=10.ckpt").write_bytes(b"")
+    pose = make_pose(model_base, data_dir)
+
+    assert train_scheduler._next_launchable(model_base) == pose
+
+
+def test_detector_without_status_or_checkpoint_fails_its_pose_model_instead_of_waiting(project):
+    data_dir, model_base = project
+    det = make_model(model_base, data_dir, "det", "COMPLETED")
+    (det / "train_status.json").unlink()
+    pose = make_pose(model_base, data_dir)
+
+    assert train_scheduler._next_launchable(model_base) is None
+
+    st = status_of(pose)
+    assert st["status"] == "FAILED"
+    assert "no checkpoint" in st["error"]

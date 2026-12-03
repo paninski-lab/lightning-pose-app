@@ -325,6 +325,8 @@ export interface ModelListResponseEntry {
   ensemble_config?: EnsembleConfig;
   cropzoom_config?: CropZoomConfig | null;
   detector_config?: DetectorConfig | null;
+  /** Set for a model without train_status.json that has a checkpoint (trained outside the app). */
+  has_checkpoint?: boolean;
   status?: TrainStatus;
 }
 
@@ -337,6 +339,8 @@ export function canBeDetector(m: ModelListResponseEntry): boolean {
   if (typeof m.config.data?.csv_file !== 'string') return false;
   if ((m.config.model?.model_type ?? '').endsWith('_mhcrnn')) return false;
   const status = m.status?.status;
+  // No train_status.json: trained outside the app (copied in) if LP saved a checkpoint.
+  if (status == null) return m.has_checkpoint === true;
   return status !== 'FAILED' && status !== 'CANCELED';
 }
 

@@ -109,3 +109,17 @@ def test_crop_and_zoom_options_pass_through(tmp_path, wrapper_paths):
     assert result.returncode == 0, result.stdout
     assert f"--detector {tmp_path / 'det'} --crop_ratio 2.0 --batch_size 8" in result.stdout
     assert "--overrides" not in result.stdout
+
+
+def test_older_lp_gets_the_dali_override_and_still_halves_on_oom(tmp_path, wrapper_paths):
+    """LP before 2.4.0 has no --batch_size; the batch size goes in the dali override."""
+    model_dir = create_model_dir(tmp_path, "ctx_old_lp", "heatmap_mhcrnn")
+    result = run_wrapper(
+        wrapper_paths["wrapper"], model_dir, ["--initial_batch_size", "16", "--lp_version", "2.3.2"]
+    )
+    assert result.returncode == 0, result.stdout
+    assert "--overrides dali.context.predict.sequence_length=16" in result.stdout
+    assert "Retrying with batch size 8" in result.stdout
+    assert "--overrides dali.context.predict.sequence_length=8" in result.stdout
+    assert "--batch_size" not in result.stdout
+    assert "--lp_version" not in result.stdout.split("Command:")[1].splitlines()[0]

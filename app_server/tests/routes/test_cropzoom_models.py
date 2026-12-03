@@ -142,6 +142,27 @@ def test_a_detector_with_a_pose_model_on_it_and_a_cropzoom_model_cannot_be_detec
     assert res.status_code == 400, res.text
 
 
+def test_detector_trained_outside_the_app_needs_a_checkpoint(client: TestClient, register_project):
+    """No train_status.json (copied in, trained with the CLI): usable with a checkpoint, refused without."""
+    data_dir = single_view_project(register_project)
+    det = make_model(data_dir, "det")
+    (det / "train_status.json").unlink()
+
+    res = create(client, data_dir, "pose", cropzoom={"detector": "det", "crop_ratio": 2.0})
+    assert res.status_code == 400
+    assert "no checkpoint" in res.json()["detail"]
+
+    (det / "tb_logs" / "version_0" / "checkpoints").mkdir(parents=True)
+    (det / "tb_logs" / "version_0" / "checkpoints" / "last.ckpt").write_bytes(b"")
+    res = create(client, data_dir, "pose", cropzoom={"detector": "det", "crop_ratio": 2.0})
+    assert res.status_code == 200, res.text
+
+    listed = {m["model_relative_path"]: m for m in client.post(
+        "/app/v0/rpc/listModels", json={"projectKey": "demo"}
+    ).json()["models"]}
+    assert listed["det"]["has_checkpoint"] is True
+
+
 def test_one_box_setting_per_detector(client: TestClient, register_project):
     """A second pose model on a detector must use the first one's box setting (LP writes the crops into the detector)."""
     data_dir = single_view_project(register_project)
@@ -276,3 +297,28 @@ def test_renaming_an_eks_member_updates_ensemble_yaml(client: TestClient, regist
     assert res.status_code == 200, res.text
     ens = yaml.safe_load((data_dir / "models" / "eks" / "ensemble.yaml").read_text())
     assert ens["members"] == [{"id": "m1_new"}, {"id": "m2"}]
+
+
+def test_renaming_a_subset_detector_updates_its_own_label_file_path(client: TestClient, register_project):
+    """Its config names its label file (and maybe more) inside its own folder; those move with it."""
+    data_dir = single_view_project(register_project)
+    res = create(client, data_dir, "det", detectorKeypoints=["l_paw", "tailbase"])
+    assert res.status_code == 200, res.text
+    det = data_dir / "models" / "det"
+    config = yaml.safe_load((det / "config.yaml").read_text())
+    assert config["data"]["csv_file"] == str(det / DETECTOR_LABELS)
+    config.setdefault("eval", {})["saved_vid_preds_dir"] = str(det / "video_preds")
+    config["eval"]["elsewhere"] = str(data_dir / "videos")
+    (det / "config.yaml").write_text(yaml.safe_dump(config))
+
+    res = client.post(
+        "/app/v0/rpc/renameModel",
+        json={"projectKey": "demo", "modelRelativePath": "det", "newModelName": "det_v2"},
+    )
+    assert res.status_code == 200, res.text
+
+    new_det = data_dir / "models" / "det_v2"
+    config = yaml.safe_load((new_det / "config.yaml").read_text())
+    assert config["data"]["csv_file"] == str(new_det / DETECTOR_LABELS)
+    assert config["eval"]["saved_vid_preds_dir"] == str(new_det / "video_preds")
+    assert config["eval"]["elsewhere"] == str(data_dir / "videos")

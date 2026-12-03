@@ -245,6 +245,14 @@ class CreateModelDialogComponent {
   protected detectorSubset = signal<string[]>([
     ...this.projectInfoService.projectInfo.keypoint_names,
   ]);
+  /** Why horizontal flip can't be used for the keypoints this model trains on, or null. */
+  protected hflipUnavailableReason = computed(() =>
+    hflipPairProblem(
+      this.detectorSubsetOn()
+        ? this.detectorSubset()
+        : this.projectInfoService.projectInfo.keypoint_names,
+    ),
+  );
   private detectorAsSignal = toSignal(
     this.cropZoomForm.controls.detector.valueChanges.pipe(takeUntilDestroyed()),
     { initialValue: '' },
@@ -305,10 +313,6 @@ class CreateModelDialogComponent {
   private baseLearningRate = 1e-3;
   /** Set once the user types a learning rate (or takes LP's); then backbone changes leave it. */
   private learningRateEdited = false;
-  /** Why horizontal flip can't be used for this project's keypoints, or null. */
-  protected hflipUnavailableReason = hflipPairProblem(
-    this.projectInfoService.projectInfo.keypoint_names,
-  );
   protected isRecommending = signal(false);
   protected recommendation = signal<ModelRecommendation | null>(null);
   protected topDownFreelyMoving = signal(false);
@@ -437,9 +441,16 @@ class CreateModelDialogComponent {
     };
     this.setBaseConfigToDefault = setBaseConfigToDefault;
     void this.readBaseConfig();
-    if (this.hflipUnavailableReason || this.isMultiviewProject()) {
-      this.trainingForm.controls['hflip'].disable();
-    }
+    // Imperative form-control state: follows the keypoints the model trains on.
+    effect(() => {
+      const hflip = this.trainingForm.controls['hflip'];
+      if (this.hflipUnavailableReason() || this.isMultiviewProject()) {
+        hflip.setValue(false);
+        hflip.disable();
+      } else {
+        hflip.enable();
+      }
+    });
     this.generalForm.controls['backbone'].valueChanges
       .pipe(takeUntilDestroyed())
       .subscribe((backbone: string) => {

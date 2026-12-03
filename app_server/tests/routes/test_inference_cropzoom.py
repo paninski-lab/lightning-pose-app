@@ -50,6 +50,14 @@ def _run(monkeypatch, task_id: str, plan) -> list[list[str]]:
     return ran
 
 
+def _without_lp_version(cmd: list[str]) -> list[str]:
+    """The command without ``--lp_version X`` (present when LP is installed)."""
+    if "--lp_version" not in cmd:
+        return cmd
+    i = cmd.index("--lp_version")
+    return cmd[:i] + cmd[i + 2:]
+
+
 def test_pose_model_runs_behind_its_detector(register_project, monkeypatch):
     data_dir = register_project("demo", views=[])
     _videos(data_dir, "s1")
@@ -60,7 +68,7 @@ def test_pose_model_runs_behind_its_detector(register_project, monkeypatch):
     plan = _build_infer_plan(_project(data_dir), ["pose", "plain"], ["all"])
     ran = _run(monkeypatch, "cz-ok", plan)
 
-    pose_cmd = next(c for c in ran if str(data_dir / "models" / "pose") in c)
+    pose_cmd = _without_lp_version(next(c for c in ran if str(data_dir / "models" / "pose") in c))
     tail = pose_cmd[pose_cmd.index("--skip_viz") + 1:]
     assert tail == [
         "--detector", str(det),
@@ -86,7 +94,8 @@ def test_eks_member_on_a_detector_runs_behind_it(register_project, monkeypatch):
     member = next(s for s in plan.steps if s.kind == "member")
     ran = _run(monkeypatch, "cz-eks", plan)
     assert member.model_dir.name == "pose"
-    assert ran[0][ran[0].index("--detector"):] == ["--detector", str(det), "--crop_size", "320"]
+    cmd = _without_lp_version(ran[0])
+    assert cmd[cmd.index("--detector"):] == ["--detector", str(det), "--crop_size", "320"]
 
 
 def test_skipped_with_a_reason_when_the_detector_is_missing_or_unfinished(
@@ -120,3 +129,22 @@ def test_skipped_with_a_reason_when_the_detector_is_missing_or_unfinished(
     body = res.json()
     assert body["runs"] == []
     assert len(body["blocked"]) == 1 and "not found" in body["blocked"][0]
+
+
+def test_crop_and_zoom_needs_lp_2_4_4_and_others_still_run(register_project, monkeypatch):
+    """On older LP (no --detector) the pose model is skipped with the reason; ordinary models run,
+    and the wrapper is told the LP version so it can pick its batch-size flag."""
+    data_dir = register_project("demo", views=[])
+    _videos(data_dir, "s1")
+    _model(data_dir, "det")
+    _pose(data_dir, crop_ratio=2.0)
+    _model(data_dir, "plain")
+    monkeypatch.setattr(inference, "installed_lp_version", lambda: "2.3.1")
+
+    plan = _build_infer_plan(_project(data_dir), ["pose", "plain"], ["all"])
+
+    assert [s.model_dir.name for s in plan.steps] == ["plain"]
+    assert len(plan.blocked) == 1
+    assert "pose" in plan.blocked[0] and "2.4.4" in plan.blocked[0] and "2.3.1" in plan.blocked[0]
+    ran = _run(monkeypatch, "cz-old-lp", plan)
+    assert ran[0][ran[0].index("--lp_version") + 1] == "2.3.1"

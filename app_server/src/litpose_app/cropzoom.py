@@ -155,6 +155,26 @@ def read_status(model_dir: Path) -> str | None:
         return None
 
 
+def has_checkpoint(model_dir: Path) -> bool:
+    """Whether LP saved a checkpoint (``*.ckpt``) anywhere in the model folder."""
+    return next(model_dir.rglob("*.ckpt"), None) is not None
+
+
+#: A detector with no train_status.json and no checkpoint (copied in before training).
+UNTRAINED = "UNTRAINED"
+
+
+def detector_status(det_dir: Path) -> str | None:
+    """The detector's training status, also for one trained outside the app.
+
+    With no train_status.json (a model trained with the CLI and copied in), a checkpoint
+    means COMPLETED, and none means ``UNTRAINED``.
+    """
+    if not (det_dir / "train_status.json").exists():
+        return "COMPLETED" if has_checkpoint(det_dir) else UNTRAINED
+    return read_status(det_dir)
+
+
 def detector_dir(model_base: Path, cz: CropZoomConfig) -> Path:
     return (model_base / cz.detector).resolve()
 
@@ -164,7 +184,12 @@ def detector_problem(model_base: Path, cz: CropZoomConfig) -> str | None:
     det = detector_dir(model_base, cz)
     if not (det / "config.yaml").is_file():
         return f"Detector model '{cz.detector}' was not found (deleted or renamed?)."
-    status = read_status(det)
+    status = detector_status(det)
+    if status == UNTRAINED:
+        return (
+            f"Detector model '{cz.detector}' has no train_status.json and no checkpoint, "
+            "so it has not been trained."
+        )
     if status in ("FAILED", "CANCELED"):
         return f"Detector model '{cz.detector}' {status.lower()}; train it again or pick another detector."
     if status != "COMPLETED":

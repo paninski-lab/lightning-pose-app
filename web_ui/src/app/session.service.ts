@@ -429,22 +429,26 @@ export class SessionService {
 
   private async initKeypoints() {
     /**
-     * The project's keypoints; without them, those of the first prediction file.
+     * The project's keypoints, then any others the first prediction file has.
      * A model can predict a subset (a crop-and-zoom detector), so the first
-     * file may not have them all.
+     * file may not have them all; an older model may name keypoints the
+     * project no longer has.
      */
     const projectKeypoints =
       this.projectInfoService.projectInfo?.keypoint_names ?? [];
-    if (projectKeypoints.length > 0) {
-      this.projectInfoService.setAllKeypoints([...projectKeypoints]);
+    if (this.predictionFiles.length === 0) {
+      if (projectKeypoints.length > 0) {
+        this.projectInfoService.setAllKeypoints([...projectKeypoints]);
+      }
       return;
     }
-    if (this.predictionFiles.length === 0) return;
 
     const csvFile = await this.getPredictionFile(this.predictionFiles[0]);
-    if (!csvFile) return;
-    const allKeypoints = this.csvParser.getBodyParts(csvFile);
-    this.projectInfoService.setAllKeypoints(allKeypoints);
+    const fileKeypoints = csvFile ? this.csvParser.getBodyParts(csvFile) : [];
+    const allKeypoints = [...new Set([...projectKeypoints, ...fileKeypoints])];
+    if (allKeypoints.length > 0) {
+      this.projectInfoService.setAllKeypoints(allKeypoints);
+    }
   }
 
   /** Return all prediction files that belong to the given session key. */

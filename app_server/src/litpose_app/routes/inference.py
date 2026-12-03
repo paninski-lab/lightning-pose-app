@@ -22,11 +22,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from .. import cropzoom, deps
+from .. import cropzoom, deps, lp_version
 from ..calibration_paths import calibration_for_session
 from ..datatypes import Project
 from ..deps import ProjectInfoGetter
 from ..ignored_video_dirs import ignored_video_dirs
+from ..lp_version import installed as installed_lp_version
 from ..paths.project_videos import iter_project_mp4s
 from ..session_view import session_of
 from ..utils.gpu_lock import gpu_lock_blocking, read_gpu_task
@@ -332,6 +333,8 @@ def _build_infer_plan(
     # model dir -> extra predict args, or None when it can't run now (reason in blocked).
     predict_args_by_model: dict[Path, list[str] | None] = {}
 
+    lp = installed_lp_version()
+
     def predict_args(model_dir: Path) -> list[str] | None:
         """``--detector ...`` for a crop-and-zoom pose model; None (and a reason) if its detector can't run."""
         if model_dir not in predict_args_by_model:
@@ -345,7 +348,7 @@ def _build_infer_plan(
             if cz is None:
                 predict_args_by_model[model_dir] = []
             else:
-                problem = cropzoom.detector_problem(model_base, cz)
+                problem = lp_version.cropzoom_problem(lp) or cropzoom.detector_problem(model_base, cz)
                 if problem:
                     blocked.append(f"{model_dir.name} skipped: {problem}")
                     predict_args_by_model[model_dir] = None
@@ -608,6 +611,7 @@ def _run_steps(
                 *[str(p) for p in step.video_paths],
                 "--skip_viz",
                 *step.predict_args,
+                *(["--lp_version", v] if (v := installed_lp_version()) else []),
             ]
             ret = _run_subprocess_with_logging(task_id, cmd)
             if ret != 0:

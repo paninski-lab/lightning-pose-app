@@ -727,14 +727,14 @@
                     <fieldset class="fieldset my-2">
                       <h3 class="text-md mt-0!">Horizontal flip</h3>
                       <span
-                        [class.tooltip]="hflipUnavailableReason"
-                        [class.tooltip-right]="hflipUnavailableReason"
-                        [attr.data-tip]="hflipUnavailableReason"
+                        [class.tooltip]="hflipUnavailableReason()"
+                        [class.tooltip-right]="hflipUnavailableReason()"
+                        [attr.data-tip]="hflipUnavailableReason()"
                       >
                         <label
                           class="flex gap-2"
-                          [class.cursor-pointer]="!hflipUnavailableReason"
-                          [class.opacity-50]="hflipUnavailableReason"
+                          [class.cursor-pointer]="!hflipUnavailableReason()"
+                          [class.opacity-50]="hflipUnavailableReason()"
                         >
                           <input
                             type="checkbox"

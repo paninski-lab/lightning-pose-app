@@ -120,4 +120,25 @@ describe('SessionService session/view grouping', () => {
       'tail',
     ]);
   });
+
+  it('also lists keypoints a prediction file has that the project no longer does', async () => {
+    // An older model, or one trained before a keypoint was renamed.
+    setUp([], ['nose', 'paw']);
+    rpcPaths = ['old/video_preds/s1.csv'];
+    spyOn(
+      service as unknown as { getPredictionFile: () => Promise<string> },
+      'getPredictionFile',
+    ).and.resolveTo(
+      'scorer,a,a,a,a,a,a\nbodyparts,paw,paw,paw,old_tail,old_tail,old_tail\ncoords,x,y,likelihood,x,y,likelihood\n',
+    );
+    await service.loadPredictionIndex();
+    const info = TestBed.inject(ProjectInfoService) as unknown as {
+      setAllKeypoints: jasmine.Spy;
+    };
+    expect(info.setAllKeypoints).toHaveBeenCalledWith([
+      'nose',
+      'paw',
+      'old_tail',
+    ]);
+  });
 });

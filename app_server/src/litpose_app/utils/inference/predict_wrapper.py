@@ -1,8 +1,10 @@
 """Wrapper around litpose predict that retries with a smaller batch size on CUDA OOM.
 
 The batch size goes in LP's ``--batch_size`` (LP 2.4.0+), which sets the video sequence
-length for base and context models. ``--overrides`` is not used: LP refuses it together
-with ``--detector`` (crop and zoom).
+length for base and context models; LP refuses ``--overrides`` together with
+``--detector`` (crop and zoom). Older LP takes it as
+``--overrides dali.<base|context>.predict.sequence_length=B``. The app passes the
+installed LP version as ``--lp_version``; unknown means 2.4.0+.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -35,12 +38,22 @@ def save_to_cache(key: str, value: int) -> None:
     except Exception as e:
         print(f"Warning: Could not save cache to {CACHE_FILE}: {e}")
 
+def batch_args(batch_size: int, is_context: bool, lp_version: str | None) -> list[str]:
+    """The arguments that set the prediction batch size on this LP version."""
+    m = re.match(r"(\d+)\.(\d+)", lp_version or "")
+    if m and (int(m.group(1)), int(m.group(2))) < (2, 4):
+        kind = "context" if is_context else "base"
+        return ["--overrides", f"dali.{kind}.predict.sequence_length={batch_size}"]
+    return ["--batch_size", str(batch_size)]
+
+
 def main() -> None:
     """Run litpose predict, halving the batch size and retrying on CUDA OOM until success."""
     # Use parse_known_args to separate wrapper-specific args from litpose args
     parser = argparse.ArgumentParser(description="Wrapper for litpose predict to handle CUDA OOM.")
     parser.add_argument("--fake", action="store_true", help="Use fake_predict.py instead of litpose")
     parser.add_argument("--initial_batch_size", type=int, help="Initial batch size")
+    parser.add_argument("--lp_version", help="Installed lightning-pose version (picks the batch-size flag)")
 
     # The rest of the arguments will be passed to litpose predict
     args, litpose_args = parser.parse_known_args()
@@ -102,7 +115,7 @@ def main() -> None:
         # Add litpose-specific arguments
         cmd.extend(litpose_args)
 
-        cmd += ["--batch_size", str(batch_size)]
+        cmd += batch_args(batch_size, is_context, args.lp_version)
 
         print(f"--- Running prediction with batch size {batch_size} ---")
         print(f"Command: {' '.join(cmd)}")

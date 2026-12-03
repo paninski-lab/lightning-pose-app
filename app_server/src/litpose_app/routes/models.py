@@ -93,6 +93,8 @@ class ModelListResponseEntry(BaseModel):
     cropzoom_config: dict | None = None
     detector_config: dict | None = None
     status: TrainStatus | None = None
+    # Only looked up for a model without train_status.json (trained outside the app?).
+    has_checkpoint: bool = False
 
 
 class ListModelsResponse(BaseModel):
@@ -247,7 +249,10 @@ def _check_cropzoom_pose_model(
         raise _bad_request("The detector can't be a context model (LP's --detector does not support them).")
     if not isinstance((det_config.get("data") or {}).get("csv_file"), str):
         raise _bad_request("The detector must be a single-view model.")
-    if cropzoom.read_status(det_dir) in ("FAILED", "CANCELED"):
+    det_status = cropzoom.detector_status(det_dir)
+    if det_status == cropzoom.UNTRAINED:
+        raise _bad_request(cropzoom.detector_problem(model_base, cz))
+    if det_status in ("FAILED", "CANCELED"):
         raise _bad_request(f"Detector model '{cz.detector}' did not finish training.")
     det_keypoints = (det_config.get("data") or {}).get("keypoint_names") or []
     unknown = [kp for kp in cz.anchor_keypoints if kp not in det_keypoints]
@@ -408,6 +413,11 @@ def read_models_l1_from_base(
             cropzoom_config=cropzoom_config,
             detector_config=detector_config,
             status=status,
+            has_checkpoint=(
+                not status_path.exists()
+                and model_kind == 'normal'
+                and cropzoom.has_checkpoint(child_path)
+            ),
         )
 
     paths = sorted([p for p in iter_base.iterdir() if p.is_dir()])
@@ -540,11 +550,43 @@ def rename_model(
     )
     new_dir = project.paths.model_dir / request.newModelName
     shutil.move(model_dir, new_dir)
+    _repoint_own_config(Path(model_dir), Path(new_dir))
     _update_references(
         Path(project.paths.model_dir),
         Path(request.modelRelativePath).as_posix(),
         Path(request.newModelName).as_posix(),
     )
+
+
+def _repoint_own_config(old_dir: Path, new_dir: Path) -> None:
+    """After a rename, paths in the model's own config.yaml that were inside its old folder follow it.
+
+    For example a keypoint-subset detector's label file (``<model>/detector/detector_labels.csv``).
+    """
+    config_path = new_dir / "config.yaml"
+    if not config_path.is_file():
+        return
+    try:
+        config = yaml.safe_load(config_path.read_text())
+    except Exception:
+        logger.exception("Could not read %s after a rename", config_path)
+        return
+    prefixes = {os.path.normpath(str(old_dir)), os.path.normpath(str(old_dir.resolve()))}
+
+    def moved(value):
+        if isinstance(value, dict):
+            return {k: moved(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [moved(v) for v in value]
+        if isinstance(value, str):
+            for prefix in prefixes:
+                if value == prefix or value.startswith(prefix + os.sep):
+                    return str(new_dir) + value[len(prefix):]
+        return value
+
+    updated = moved(config)
+    if updated != config:
+        config_path.write_text(yaml.dump(updated, default_flow_style=False, sort_keys=False))
 
 
 def _update_references(model_base: Path, old: str, new: str) -> None:
