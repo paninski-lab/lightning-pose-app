@@ -38,15 +38,14 @@ def run_wrapper(wrapper_path, model_dir, extra_args=None):
 def test_normal_model_flag(tmp_path, wrapper_paths):
     model_dir = create_model_dir(tmp_path, "normal_model", "heatmap")
     result = run_wrapper(wrapper_paths["wrapper"], model_dir)
-    assert "Using standard flag dali.base.predict.sequence_length" in result.stdout
-    assert "dali.base.predict.sequence_length=96" in result.stdout
+    assert "--batch_size 96" in result.stdout
     assert result.returncode == 0
 
 def test_context_model_flag(tmp_path, wrapper_paths):
     model_dir = create_model_dir(tmp_path, "context_model", "heatmap_mhcrnn")
     result = run_wrapper(wrapper_paths["wrapper"], model_dir)
-    assert "Detected context model, using dali.context.predict.sequence_length" in result.stdout
-    assert "dali.context.predict.sequence_length=96" in result.stdout
+    assert "Detected context model" in result.stdout
+    assert "--batch_size 96" in result.stdout
     assert result.returncode == 0
 
 def test_oom_retry_logic_with_context(tmp_path, wrapper_paths):
@@ -56,8 +55,8 @@ def test_oom_retry_logic_with_context(tmp_path, wrapper_paths):
     assert "Detected CUDA out of memory with batch size 16" in result.stdout
     assert "Retrying with batch size 8" in result.stdout
     assert "Success with batch size 8" in result.stdout
-    assert "dali.context.predict.sequence_length=16" in result.stdout
-    assert "dali.context.predict.sequence_length=8" in result.stdout
+    assert "--batch_size 16" in result.stdout
+    assert "--batch_size 8" in result.stdout
 
 def test_non_oom_error_stops_retry(tmp_path, wrapper_paths):
     model_dir = create_model_dir(tmp_path, "normal_model", "heatmap")

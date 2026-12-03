@@ -17,8 +17,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from litpose_app import deps
+from litpose_app import cropzoom, deps
 from litpose_app.calibration_paths import project_has_calibrations
+from litpose_app.cropzoom import CropZoomConfig
 from litpose_app.datatypes import Project
 from litpose_app.deps import ProjectInfoGetter
 from litpose_app.project import ProjectUtil
@@ -39,6 +40,7 @@ StatusLiteral = Literal[
     "FAILED",
     "CANCELED",
     "PAUSED",
+    "PREPARING_CROPS",
 ]
 
 
@@ -55,6 +57,8 @@ class TrainStatus(BaseModel):
     status: StatusLiteral
     pid: int | None = None
     progress: DetailedTrainStatus | None = None
+    # Why LPA failed the task (for example, its crop-and-zoom detector failed).
+    error: str | None = None
 
 
 class CreateTrainTaskRequest(BaseModel):
@@ -64,6 +68,8 @@ class CreateTrainTaskRequest(BaseModel):
     modelName: str = Field(..., min_length=1)
     # YAML as string, but we store it verbatim; client may send object -> we will stringify if needed
     configYaml: str
+    # Set for a crop-and-zoom pose model (single-view projects).
+    cropzoom: CropZoomConfig | None = None
 
 
 class CreateTrainTaskResponse(BaseModel):
@@ -80,6 +86,7 @@ class ModelListResponseEntry(BaseModel):
     model_kind: Literal['normal', 'eks'] = 'normal'
     config: dict | None
     ensemble_config: dict | None = None
+    cropzoom_config: dict | None = None
     status: TrainStatus | None = None
 
 
@@ -136,10 +143,15 @@ def create_train_task(
             detail="Model already exists.",
         )
 
+    if request.cropzoom is not None:
+        _check_cropzoom(project, request.cropzoom, yaml.safe_load(request.configYaml) or {})
+
     model_dir.mkdir(parents=True, exist_ok=False)
 
     # Save config.yaml
     (model_dir / "config.yaml").write_text(request.configYaml)
+    if request.cropzoom is not None:
+        cropzoom.write_cropzoom(model_dir, request.cropzoom)
 
     # Create initial train_status.json
     status_path = model_dir / "train_status.json"
@@ -151,6 +163,71 @@ def create_train_task(
     (model_dir / "train_stderr.log").touch(exist_ok=True)
 
     return CreateTrainTaskResponse(ok=True)
+
+
+def _check_cropzoom(project: Project, cz: CropZoomConfig, config: dict) -> None:
+    """Refuse a crop-and-zoom setting LP or v1 can't train: 400, or 409 for a second box setting."""
+    model_base = Path(project.paths.model_dir)
+    det_dir = model_base / cz.detector
+    model = config.get("model") or {}
+    problem = None
+    if project.config.view_names:
+        problem = "Crop and zoom is for single-view projects."
+    elif not (det_dir / "config.yaml").is_file() or cz.detector in ("", ".", ".."):
+        problem = f"Detector model '{cz.detector}' was not found."
+    elif cropzoom.read_status(det_dir) in ("FAILED", "CANCELED", None):
+        problem = f"Detector model '{cz.detector}' can't be used: it has not trained."
+    elif (det_dir / cropzoom.CROPZOOM_FILE).exists():
+        problem = "A crop-and-zoom model can't be a detector."
+    elif _is_context((yaml.safe_load((det_dir / "config.yaml").read_text()) or {}).get("model")):
+        problem = "A context model can't be a detector."
+    elif _is_context(model) or model.get("losses_to_use"):
+        problem = "A crop-and-zoom pose model must be supervised (no context, no unsupervised losses)."
+    if problem:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
+    for other in model_base.iterdir():
+        theirs = cropzoom.read_cropzoom(other) if other.is_dir() else None
+        if theirs and theirs.detector == cz.detector and not theirs.same_box(cz):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Detector '{cz.detector}' already makes crops for '{other.name}'; "
+                "use the same box setting.",
+            )
+
+
+def _is_context(model: dict | None) -> bool:
+    return str((model or {}).get("model_type", "")).endswith("_mhcrnn")
+
+
+class SuggestCropSizeRequest(BaseModel):
+    """The labels and anchors to size a fixed crop from; cropSize asks for that size's coverage."""
+
+    projectKey: str
+    csvFile: str
+    anchorKeypoints: list[str] = []
+    cropSize: int | None = None
+
+
+class SuggestCropSizeResponse(BaseModel):
+    suggested_crop_size: int | None
+    # Each keypoint's share of its labels inside the crop.
+    coverage: dict[str, float]
+
+
+@router.post("/app/v0/rpc/suggestCropSize")
+def suggest_crop_size(
+    request: SuggestCropSizeRequest,
+    project_info_getter: ProjectInfoGetter = Depends(deps.project_info_getter),
+) -> SuggestCropSizeResponse:
+    """A fixed crop size from the project labels (see ``cropzoom.suggest_crop_size``)."""
+    project: Project = project_info_getter(request.projectKey)
+    data_dir = Path(project.paths.data_dir)
+    labels = cropzoom.read_labels(data_dir / request.csvFile)
+    if labels.empty:
+        return SuggestCropSizeResponse(suggested_crop_size=None, coverage={})
+    hw = cropzoom.frame_hw(data_dir, labels.index[0])
+    size, coverage = cropzoom.suggest_crop_size(labels, request.anchorKeypoints, hw, request.cropSize)
+    return SuggestCropSizeResponse(suggested_crop_size=size, coverage=coverage)
 
 
 class ListModelsRequest(BaseModel):
@@ -197,6 +274,7 @@ def read_models_l1_from_base(
         status_path = child_path / "train_status.json"
         config = None
         ensemble_config = None
+        cropzoom_config = None
         model_kind: Literal['normal', 'eks'] = 'normal'
         status = None
 
@@ -208,6 +286,8 @@ def read_models_l1_from_base(
             except Exception:
                 logger.exception("Failed to read ensemble.yaml for %s", child_path)
         elif config_path.is_file():
+            if (child_path / cropzoom.CROPZOOM_FILE).is_file():
+                cropzoom_config = yaml.safe_load((child_path / cropzoom.CROPZOOM_FILE).read_text())
             try:
                 content = config_path.read_text()
                 config = yaml.safe_load(content)
@@ -228,6 +308,7 @@ def read_models_l1_from_base(
             model_kind=model_kind,
             config=config,
             ensemble_config=ensemble_config,
+            cropzoom_config=cropzoom_config,
             status=status,
         )
 
@@ -359,6 +440,14 @@ def rename_model(
     assert os.path.normpath(model_dir).startswith(
         os.path.normpath(project.paths.model_dir)
     )
+    for other in Path(project.paths.model_dir).iterdir():
+        cz = cropzoom.read_cropzoom(other) if other.is_dir() else None
+        if cz and (other == model_dir or cz.detector == request.modelRelativePath):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Crop-and-zoom models and their detectors can't be renamed: "
+                "LP keeps their paths. Create a new model instead.",
+            )
     shutil.move(model_dir, project.paths.model_dir / request.newModelName)
 
 
