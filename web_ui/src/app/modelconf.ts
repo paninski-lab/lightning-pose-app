@@ -278,8 +278,45 @@ export interface TrainStatus {
     | 'COMPLETED'
     | 'FAILED'
     | 'CANCELED'
-    | 'PAUSED';
+    | 'PAUSED'
+    | 'PREPARING_CROPS';
   pid?: number | null;
+  /** Why LPA failed the task (for example, its crop-and-zoom detector failed). */
+  error?: string | null;
+}
+
+/** cropzoom.yaml: a pose model trained on crops around the animal, found by a detector model. */
+export interface CropZoomConfig {
+  detector: string;
+  crop_size: number | null;
+  crop_ratio: number | null;
+  /** Empty means all keypoints. */
+  anchor_keypoints: string[];
+  detector_confidence_thresh: number;
+}
+
+/** A single-view, non-context model that hasn't failed can be a crop-and-zoom detector. */
+export function canBeDetector(m: ModelListResponseEntry): boolean {
+  const status = m.status?.status;
+  return (
+    m.model_kind === 'normal' &&
+    !m.cropzoom_config &&
+    typeof m.config?.data?.csv_file === 'string' &&
+    !(m.config?.model?.model_type ?? '').endsWith('_mhcrnn') &&
+    status != null &&
+    status !== 'FAILED' &&
+    status !== 'CANCELED'
+  );
+}
+
+/** Names of the crop-and-zoom pose models that use the given detector. */
+export function poseModelsOn(
+  models: ModelListResponseEntry[],
+  detector: string,
+): string[] {
+  return models
+    .filter((m) => m.cropzoom_config?.detector === detector)
+    .map((m) => m.model_relative_path);
 }
 
 export interface EnsembleMember {
@@ -304,6 +341,7 @@ export interface ModelListResponseEntry {
   model_kind: 'normal' | 'eks';
   config?: ModelConfig;
   ensemble_config?: EnsembleConfig;
+  cropzoom_config?: CropZoomConfig | null;
   status?: TrainStatus;
 }
 

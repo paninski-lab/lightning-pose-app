@@ -45,7 +45,11 @@ function makeSessionServiceMock(defaultConfig: object = {}) {
     'allLabelFiles',
     'writeDefaultModelConfig',
     'recommendModelConfig',
+    'listModels',
+    'suggestCropSize',
   ]);
+  mock.listModels.and.resolveTo({ models: [] });
+  mock.suggestCropSize.and.resolveTo({ suggested_crop_size: 96, coverage: {} });
   mock.getYamlFile.and.returnValue(Promise.resolve(null));
   mock.getDefaultYamlFile.and.returnValue(Promise.resolve(defaultConfig));
   mock.getDefaultMultiviewYamlFile.and.returnValue(
@@ -640,4 +644,52 @@ describe('CreateModelDialogComponent — Pose PCA needs enough frames (#54)', ()
       config: yamlParse(fixture.componentInstance['yamlPreviewText']()),
     };
   }
+});
+
+describe('CreateModelDialogComponent — crop and zoom', () => {
+  it('a detector limits the model type to Supervised and sends the setting', async () => {
+    const session = makeSessionServiceMock();
+    session.listModels.and.resolveTo({
+      models: [
+        {
+          model_name: 'det',
+          model_relative_path: 'det',
+          model_kind: 'normal',
+          config: { data: { csv_file: 'CollectedData.csv' }, model: {} },
+          status: { status: 'COMPLETED' },
+        },
+      ],
+    });
+    const fixture = await createComponent([], session);
+    fixture.autoDetectChanges();
+    await fixture.whenStable();
+    const component = fixture.componentInstance;
+    component['generalForm'].controls['modelType'].setValue(ModelType.S_SUP);
+    const select = fixture.nativeElement.querySelector(
+      'select[aria-label="Detector"]',
+    ) as HTMLSelectElement;
+    select.value = 'det';
+    select.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+
+    expect(component['modelTypeOptions']()).toEqual([ModelType.SUP]);
+    expect(component['generalForm'].controls['modelType'].value).toBe(
+      ModelType.SUP,
+    );
+    component['generalForm'].controls['modelName'].setValue('pose');
+    component['dataForm'].controls['labelFile'].setValue('CollectedData.csv');
+    await component.onCreateClick();
+    expect(session.createTrainingTask).toHaveBeenCalledWith(
+      'pose',
+      jasmine.any(String),
+      jasmine.objectContaining({ detector: 'det' }),
+    );
+  });
+
+  it('multiview: no crop and zoom', async () => {
+    const fixture = await createComponent(['top', 'bot']);
+    expect(
+      fixture.nativeElement.querySelector('app-crop-zoom-section'),
+    ).toBeNull();
+  });
 });

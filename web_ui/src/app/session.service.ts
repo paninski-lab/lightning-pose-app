@@ -24,6 +24,7 @@ import {
 } from './labeler/mv-autolabel';
 import _ from 'lodash';
 import {
+  CropZoomConfig,
   EksSmoother,
   ModelListResponse,
   ModelRecommendation,
@@ -673,12 +674,26 @@ export class SessionService {
   async createTrainingTask(
     modelName: string,
     configYaml: string,
+    cropzoom: CropZoomConfig | null = null,
   ): Promise<void> {
     await this.rpc.call('createTrainTask', {
       projectKey: this.getProjectKeyOrThrow(),
       modelName,
       configYaml,
+      cropzoom,
     });
+  }
+
+  /** A fixed crop size from the labels, and each keypoint's share of labels inside it. */
+  async suggestCropSize(params: {
+    csvFile: string;
+    anchorKeypoints: string[];
+    cropSize: number | null;
+  }): Promise<CropSizeSuggestion> {
+    return (await this.rpc.call('suggestCropSize', {
+      projectKey: this.getProjectKeyOrThrow(),
+      ...params,
+    })) as CropSizeSuggestion;
   }
 
   /** Create an EKS ensemble model from the given member models. */
@@ -858,4 +873,11 @@ export interface InferRun {
 export interface ResolveInferenceResponse {
   runs: InferRun[];
   skipped_count: number;
+  /** Models that can't run now, with the reason. */
+  blocked?: string[];
+}
+
+export interface CropSizeSuggestion {
+  suggested_crop_size: number | null;
+  coverage: Record<string, number>;
 }

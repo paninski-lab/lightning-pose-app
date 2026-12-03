@@ -8,6 +8,7 @@ import {
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import {
   FormGroup,
@@ -57,6 +58,7 @@ import {
 import { lpTrainFrameCount, minFramesForPosePca } from './pose-pca';
 import { hflipPairProblem } from './hflip';
 import { multipleOf128 } from './image-size';
+import { CropZoomSectionComponent } from './crop-zoom-section/crop-zoom-section.component';
 
 @Component({
   selector: 'app-create-model-dialog',
@@ -70,6 +72,7 @@ import { multipleOf128 } from './image-size';
     LabelFilePickerComponent,
     SelectComponent,
     PathDisplayComponent,
+    CropZoomSectionComponent,
   ],
   templateUrl: './create-model-dialog.component.html',
   styleUrl: './create-model-dialog.component.css',
@@ -314,6 +317,8 @@ class CreateModelDialogComponent {
 
   // expose to the template
   protected modelTypeOptions = computed((): ModelType[] => {
+    // v1 trains supervised crop-and-zoom models only.
+    if (this.cropZoomConfig()) return [ModelType.SUP];
     return this.useTrueMultiviewModelAsSignal()
       ? validMvModelTypes
       : Object.values(ModelType);
@@ -424,6 +429,19 @@ class CreateModelDialogComponent {
         enabled.setValue(this.posePcaChoice);
       }
     });
+  }
+
+  protected cropZoom = viewChild(CropZoomSectionComponent);
+  private cropZoomConfig = computed(() => this.cropZoom()?.config() ?? null);
+  protected labelCsvPath = computed(() =>
+    this.singleviewCsvPath(this.labelFileAsSignal()),
+  );
+  protected keypointNames = this.projectInfoService.projectInfo.keypoint_names;
+
+  protected onDetectorChange(detector: string) {
+    const modelType = this.generalForm.controls['modelType'];
+    if (detector) modelType.setValue(ModelType.SUP);
+    modelType.updateValueAndValidity();
   }
 
   /** CSV path of a single-view label file key; null for multiview projects. */
@@ -695,7 +713,11 @@ class CreateModelDialogComponent {
       return;
     }
     const modelName: string = this.generalForm.controls['modelName'].value!;
-    await this.sessionService.createTrainingTask(modelName, yamlText);
+    await this.sessionService.createTrainingTask(
+      modelName,
+      yamlText,
+      this.cropZoomConfig(),
+    );
 
     this.toastService.showToast({
       content: 'Successfully created model training task',
@@ -1033,7 +1055,7 @@ class CreateModelDialogComponent {
         return `${groupName} group invalid`;
       }
     }
-    return '';
+    return this.cropZoom()?.invalidReason() ?? '';
   }
 
   protected isMultiviewProject(): boolean {
