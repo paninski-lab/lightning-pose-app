@@ -261,6 +261,36 @@
                           </label>
                         }
                       </div>
+                      @for (low of lowConfidenceAnchors(); track low.keypoint) {
+                        <p
+                          class="my-0! text-sm text-warning"
+                          data-testid="low-confidence-anchor"
+                        >
+                          The detector's mean confidence for
+                          <code>{{ low.keypoint }}</code> on the labeled frames
+                          is {{ low.confidence.toFixed(2) }}, so it is usually
+                          left out of the box. Leave it out of the anchor
+                          keypoints, or train the detector longer.
+                        </p>
+                      }
+                    </div>
+                    <div>
+                      <p class="m-0!">Detector confidence threshold</p>
+                      <input
+                        type="number"
+                        step="0.05"
+                        min="0"
+                        max="0.99"
+                        class="input w-32"
+                        aria-label="Detector confidence threshold"
+                        formControlName="confidenceThresh"
+                      />
+                      <p class="my-0! text-sm opacity-70">
+                        Anchor keypoints the detector is less sure of are left
+                        out of the box, for the training crops and at inference.
+                        A frame with fewer than two left reuses the previous
+                        frame's box. 0 uses every anchor.
+                      </p>
                     </div>
                   } @else {
                     <label class="flex gap-2 cursor-pointer mt-2">

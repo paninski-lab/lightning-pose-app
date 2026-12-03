@@ -1,5 +1,9 @@
 """Train a crop-and-zoom pose model: make its crops with the detector, then ``litpose train``.
 
+The detector predicts on the labeled frames (``litpose predict``), LPA writes the boxes
+from those predictions with LP's inference rule and the confidence threshold
+(``cropzoom.write_training_boxes``), and ``litpose crop`` crops the labeled frames.
+
 Run by the train scheduler as one process (``python -m litpose_app.tasks.cropzoom_train
 <model_dir> <detector_dir>``), so the scheduler's GPU lock covers the whole chain. Output
 goes to the model's train_stdout.log / train_stderr.log (the scheduler's redirects).
@@ -12,6 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import cv2
 import yaml
 
 from litpose_app import cropzoom
@@ -29,6 +34,26 @@ def _fail(model_dir: Path, message: str) -> None:
         model_dir / "train_status.json",
         TrainStatus(status="FAILED", pid=os.getpid(), error=message),
     )
+
+
+def _run_lp(model_dir: Path, cz: cropzoom.CropZoomConfig, cmd: list[str]) -> int:
+    _say("Crop and zoom: " + " ".join(cmd))
+    ret = subprocess.call(cmd, cwd=str(model_dir))
+    if ret != 0:
+        _fail(
+            model_dir,
+            f"Crop and zoom: `litpose {cmd[1]}` on detector '{cz.detector}' exited {ret}; see the log.",
+        )
+    return ret
+
+
+def _frame_hw(data_dir: Path, preds_csv: Path) -> tuple[int, int]:
+    """Height and width of the first labeled frame (the full-frame box before any usable one)."""
+    first = cropzoom.read_predictions(preds_csv).index[0]
+    img = cv2.imread(str(data_dir / first))
+    if img is None:
+        raise ValueError(f"could not read {data_dir / first}")
+    return img.shape[0], img.shape[1]
 
 
 def run(model_dir: Path, det_dir: Path) -> int:
@@ -51,20 +76,40 @@ def run(model_dir: Path, det_dir: Path) -> int:
             cropzoom.write_detector_labels(pose_csv, det.keypoints, det_csv)
         else:
             det_csv = pose_csv
-        commands = cropzoom.crop_prep_commands(det_dir, det_csv, pose_csv, cz)
+        predict_cmd, crop_cmd = cropzoom.crop_prep_commands(det_dir, det_csv, pose_csv)
+        data_dir = Path((config.get("data") or {}).get("data_dir") or ".")
     except Exception as e:
         _fail(model_dir, f"Crop and zoom: could not prepare the crops: {e}")
         return 1
 
-    for cmd in commands:
-        _say("Crop and zoom: " + " ".join(cmd))
-        ret = subprocess.call(cmd, cwd=str(model_dir))
-        if ret != 0:
-            _fail(
-                model_dir,
-                f"Crop and zoom: `litpose {cmd[1]}` on detector '{cz.detector}' exited {ret}; see the log.",
-            )
-            return ret
+    if (ret := _run_lp(model_dir, cz, predict_cmd)) != 0:
+        return ret
+
+    preds_dir = cropzoom.detector_preds_dir(det_dir, det_csv)
+    try:
+        preds_csv = preds_dir / "predictions.csv"
+        _say(
+            f"Crop and zoom: writing {preds_dir / 'bbox.csv'} (anchors below detector confidence "
+            f"{cz.confidence_thresh} left out)"
+        )
+        conf = cropzoom.mean_confidence(cropzoom.read_predictions(preds_csv))
+        for warning in cropzoom.low_confidence_warnings(conf, cz.anchor_keypoints, cz.detector):
+            print(f"[LPA] Warning: {warning}", flush=True)
+        stats = cropzoom.write_training_boxes(
+            preds_csv, preds_dir / "bbox.csv", cz, lambda: _frame_hw(data_dir, preds_csv)
+        )
+        print(
+            f"[LPA] {stats['frames']} boxes: median side {stats['median']:.0f} px, 90th percentile "
+            f"{stats['p90']:.0f} px; {stats['fallback']} frames had fewer than "
+            f"{cropzoom.MIN_ANCHORS} usable anchors and reused the previous box.",
+            flush=True,
+        )
+    except Exception as e:
+        _fail(model_dir, f"Crop and zoom: could not write the boxes from detector '{cz.detector}': {e}")
+        return 1
+
+    if (ret := _run_lp(model_dir, cz, crop_cmd)) != 0:
+        return ret
 
     cmd = cropzoom.train_command(model_dir / "config.yaml", model_dir, det_dir)
     _say("Crop and zoom: " + " ".join(cmd))

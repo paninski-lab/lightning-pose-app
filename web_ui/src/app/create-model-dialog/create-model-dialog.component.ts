@@ -20,9 +20,11 @@ import {
   backbones,
   canBeDetector,
   CropZoomConfig,
+  DEFAULT_DETECTOR_CONFIDENCE_THRESH,
   DeepPartial,
   HeatmapLossType,
   isUnsupervised,
+  LOW_DETECTOR_CONFIDENCE,
   ModelConfig,
   ModelRecommendation,
   ModelListResponseEntry,
@@ -235,6 +237,21 @@ class CreateModelDialogComponent {
       256,
       [Validators.required, Validators.min(1), Validators.pattern('^[0-9]+$')],
     ],
+    // Anchors below this detector confidence are left out of the box (training and inference).
+    confidenceThresh: [
+      DEFAULT_DETECTOR_CONFIDENCE_THRESH,
+      [Validators.required, Validators.min(0), Validators.max(0.99)],
+    ],
+  });
+  /** The chosen detector's mean confidence per keypoint on the labeled frames, once trained. */
+  protected detectorConfidence = signal<Record<string, number> | null>(null);
+  /** Anchor keypoints the detector is rarely sure of: usually left out of every box. */
+  protected lowConfidenceAnchors = computed(() => {
+    const conf = this.detectorConfidence();
+    if (!conf) return [];
+    return (this.anchorKeypoints() ?? this.detectorKeypointNames())
+      .filter((kp) => conf[kp] != null && conf[kp] < LOW_DETECTOR_CONFIDENCE)
+      .map((kp) => ({ keypoint: kp, confidence: conf[kp] }));
   });
   /** The project's models, for the detector picker. */
   protected models = signal<ModelListResponseEntry[]>([]);
@@ -536,8 +553,11 @@ class CreateModelDialogComponent {
     const locked = detector
       ? poseModelsOnDetector(this.models(), detector)[0]?.cropzoom_config
       : null;
+    this.loadDetectorConfidence(detector);
     if (locked) {
       const isRatio = locked.crop_ratio != null;
+      c.confidenceThresh.setValue(locked.detector_confidence_thresh ?? 0);
+      c.confidenceThresh.disable();
       c.boxMode.setValue(isRatio ? 'ratio' : 'size');
       if (isRatio) c.cropRatio.setValue(locked.crop_ratio!);
       else c.cropSize.setValue(locked.crop_size!);
@@ -549,6 +569,8 @@ class CreateModelDialogComponent {
       c.cropSize.disable();
     } else {
       this.anchorKeypoints.set(null);
+      c.confidenceThresh.setValue(DEFAULT_DETECTOR_CONFIDENCE_THRESH);
+      c.confidenceThresh.enable();
       c.boxMode.enable();
       c.cropRatio.enable();
       c.cropSize.enable();
@@ -557,6 +579,20 @@ class CreateModelDialogComponent {
       this.detectorSubsetOn.set(false);
       this.generalForm.controls['modelType'].setValue(ModelType.SUP);
     }
+  }
+
+  private loadDetectorConfidence(detector: string) {
+    this.detectorConfidence.set(null);
+    if (!detector) return;
+    this.sessionService
+      .getDetectorConfidence(detector)
+      .then((conf) => {
+        if (this.detectorAsSignal() === detector)
+          this.detectorConfidence.set(conf);
+      })
+      .catch(() => {
+        // No warning; the training log still names a low-confidence anchor.
+      });
   }
 
   protected isAnchor(keypoint: string): boolean {
@@ -592,6 +628,9 @@ class CreateModelDialogComponent {
           ? 'The crop ratio must be more than 1.'
           : 'The crop size must be a whole number of pixels.';
       }
+      if (c.confidenceThresh.invalid) {
+        return 'The detector confidence threshold must be from 0 to 0.99.';
+      }
       const anchors = this.anchorKeypoints();
       if (anchors !== null && anchors.length < 2) {
         return 'The box needs at least two anchor keypoints.';
@@ -618,7 +657,7 @@ class CreateModelDialogComponent {
           crop_ratio: ratio ? Number(c.cropRatio) : null,
           crop_size: ratio ? null : Number(c.cropSize),
           anchor_keypoints: this.anchorKeypoints() ?? [],
-          detector_confidence_thresh: null,
+          detector_confidence_thresh: Number(c.confidenceThresh),
         },
       };
     }

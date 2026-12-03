@@ -426,6 +426,41 @@ def read_models_l1_from_base(
     return models
 
 
+class GetDetectorConfidenceRequest(BaseModel):
+    projectKey: str
+    modelRelativePath: str
+
+
+class GetDetectorConfidenceResponse(BaseModel):
+    # Each keypoint's mean confidence on the labeled frames (LP's predictions.csv after
+    # training); None until the detector has finished training.
+    mean_confidence: dict[str, float] | None = None
+
+
+@router.post("/app/v0/rpc/getDetectorConfidence")
+def get_detector_confidence(
+    request: GetDetectorConfidenceRequest,
+    project_info_getter: ProjectInfoGetter = Depends(deps.project_info_getter),
+) -> GetDetectorConfidenceResponse:
+    """A detector's mean confidence per keypoint on the labeled frames, for the anchor warning."""
+    project: Project = project_info_getter(request.projectKey)
+    if project.paths.model_dir is None:
+        return GetDetectorConfidenceResponse()
+    model_base = Path(project.paths.model_dir).resolve()
+    det_dir = (model_base / request.modelRelativePath).resolve()
+    if not det_dir.is_relative_to(model_base):
+        raise _bad_request("Not a model in this project.")
+    preds_csv = det_dir / "predictions.csv"
+    if not preds_csv.is_file():
+        return GetDetectorConfidenceResponse()
+    try:
+        conf = cropzoom.mean_confidence(cropzoom.read_predictions(preds_csv))
+    except Exception:
+        logger.exception("Could not read %s", preds_csv)
+        return GetDetectorConfidenceResponse()
+    return GetDetectorConfidenceResponse(mean_confidence=conf)
+
+
 @router.post("/app/v0/rpc/deleteModel")
 def delete_model(
     request: DeleteModelRequest,

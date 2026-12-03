@@ -285,6 +285,11 @@ export interface TrainStatus {
   error?: string | null;
 }
 
+/** Default detector confidence below which an anchor keypoint is left out of the box. */
+export const DEFAULT_DETECTOR_CONFIDENCE_THRESH = 0.5;
+/** An anchor whose mean detector confidence on the labeled frames is below this gets a warning. */
+export const LOW_DETECTOR_CONFIDENCE = 0.1;
+
 /** cropzoom.yaml: a pose model trained on crops made by a detector model (single-view). */
 export interface CropZoomConfig {
   detector: string;
@@ -292,6 +297,7 @@ export interface CropZoomConfig {
   crop_size: number | null;
   /** Empty means every detector keypoint. */
   anchor_keypoints: string[];
+  /** Anchors below this detector confidence are left out of the box; null (older files) means 0. */
   detector_confidence_thresh: number | null;
 }
 

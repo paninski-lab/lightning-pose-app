@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import pytest
 import yaml
 from fastapi.testclient import TestClient
 
@@ -123,6 +124,8 @@ def test_refuses_pose_models_crop_and_zoom_cannot_run(client: TestClient, regist
         ({"detector": "det", "crop_ratio": 1.0}, None),
         ({"detector": "det", "crop_ratio": 2.0, "crop_size": 128}, None),
         ({"detector": "det", "crop_ratio": 2.0, "anchor_keypoints": ["tail"]}, None),
+        ({"detector": "det", "crop_ratio": 2.0, "detector_confidence_thresh": 1.0}, None),
+        ({"detector": "det", "crop_ratio": 2.0, "detector_confidence_thresh": -0.1}, None),
     ]
     for i, (cropzoom, config) in enumerate(cases):
         res = create(client, data_dir, f"pose{i}", cropzoom=cropzoom, config=config)
@@ -174,6 +177,9 @@ def test_one_box_setting_per_detector(client: TestClient, register_project):
     assert other_ratio.status_code == 409, other_ratio.text
     other_anchors = create(client, data_dir, "pose3", cropzoom={**first, "anchor_keypoints": []})
     assert other_anchors.status_code == 409, other_anchors.text
+    # The confidence threshold picks the anchors of each box, so it is part of the setting.
+    other_thresh = create(client, data_dir, "pose5", cropzoom={**first, "detector_confidence_thresh": 0.5})
+    assert other_thresh.status_code == 409, other_thresh.text
 
     same = create(client, data_dir, "pose4", cropzoom=first)
     assert same.status_code == 200, same.text
@@ -322,3 +328,30 @@ def test_renaming_a_subset_detector_updates_its_own_label_file_path(client: Test
     assert config["data"]["csv_file"] == str(new_det / DETECTOR_LABELS)
     assert config["eval"]["saved_vid_preds_dir"] == str(new_det / "video_preds")
     assert config["eval"]["elsewhere"] == str(data_dir / "videos")
+
+
+def test_detector_confidence_per_keypoint_for_the_anchor_warning(client: TestClient, register_project):
+    """The dialog warns about an anchor the detector is unsure of, from LP's predictions on the labeled frames."""
+    data_dir = single_view_project(register_project)
+    det = make_model(data_dir, "det")
+
+    def confidence(path="det"):
+        res = client.post(
+            "/app/v0/rpc/getDetectorConfidence", json={"projectKey": "demo", "modelRelativePath": path}
+        )
+        assert res.status_code == 200, res.text
+        return res.json()["mean_confidence"]
+
+    assert confidence() is None  # not trained yet: no predictions.csv
+    columns = pd.MultiIndex.from_tuples(
+        [("heatmap_tracker", kp, c) for kp in ("nose", "tailtip") for c in ("x", "y", "likelihood")]
+    )
+    pd.DataFrame(
+        [[1, 2, 0.9, 3, 4, 0.0], [1, 2, 0.7, 3, 4, 0.1]], index=["a.png", "b.png"], columns=columns
+    ).to_csv(det / "predictions.csv")
+
+    assert confidence() == {"nose": pytest.approx(0.8), "tailtip": pytest.approx(0.05)}
+    res = client.post(
+        "/app/v0/rpc/getDetectorConfidence", json={"projectKey": "demo", "modelRelativePath": "../.."}
+    )
+    assert res.status_code == 400

@@ -1,7 +1,8 @@
 """The train scheduler runs a crop-and-zoom pose model's chain: crops from the detector, then train.
 
 A fake ``litpose`` on PATH records each call (and the model's status at that moment) and
-writes what LP would: COMPLETED in train_status.json after ``train``.
+writes what LP would: the detector's predictions on a label file after ``predict`` (the
+labels, with confidence from FAKE_LIKELIHOOD), COMPLETED in train_status.json after ``train``.
 """
 
 from __future__ import annotations
@@ -39,6 +40,20 @@ with open(os.environ["FAKE_LITPOSE_LOG"], "a") as f:
 if os.environ.get("FAKE_LITPOSE_FAIL") == sys.argv[1]:
     print("fake failure", file=sys.stderr)
     sys.exit(1)
+if sys.argv[1] == "predict" and sys.argv[3].endswith(".csv"):
+    import pandas as pd
+    labels = pd.read_csv(sys.argv[3], header=[0, 1, 2], index_col=0)
+    lik = json.loads(os.environ.get("FAKE_LIKELIHOOD", "{{}}"))
+    out = {{}}
+    for kp in dict.fromkeys(labels.columns.get_level_values(1)):
+        for c in ("x", "y"):
+            out[("heatmap_tracker", kp, c)] = labels[(labels.columns[0][0], kp, c)].to_numpy()
+        out[("heatmap_tracker", kp, "likelihood")] = [lik.get(kp, 0.9)] * len(labels)
+    preds = pd.DataFrame(out, index=labels.index)
+    preds.columns.names = ["scorer", "bodyparts", "coords"]
+    preds_dir = Path(sys.argv[2]) / "image_preds" / Path(sys.argv[3]).name
+    preds_dir.mkdir(parents=True, exist_ok=True)
+    preds.to_csv(preds_dir / "predictions.csv")
 if sys.argv[1] == "train":
     import shutil, yaml
     out_dir = Path(sys.argv[sys.argv.index("--output_dir") + 1])
@@ -139,7 +154,6 @@ def test_chain_makes_crops_from_the_detector_then_trains(project, fake_litpose):
     labels = str(data_dir / "CollectedData.csv")
     assert [c["argv"] for c in calls(fake_litpose)] == [
         ["predict", str(det), labels, "--overwrite", "--skip_viz"],
-        ["create_bbox", str(det), labels, "--crop_ratio", "2.5", "--anchor_keypoints", "l_paw,r_paw"],
         ["crop", str(det), labels, "--bbox_dir", str(det / "image_preds" / "CollectedData.csv")],
         [
             "train", str(pose / "config.yaml"), "--output_dir", str(pose),
@@ -147,9 +161,17 @@ def test_chain_makes_crops_from_the_detector_then_trains(project, fake_litpose):
         ],
     ]
     # The crop steps show as their own status; LP's train takes over from there.
-    assert [c["status"] for c in calls(fake_litpose)][:3] == ["PREPARING_CROPS"] * 3
+    assert [c["status"] for c in calls(fake_litpose)][:2] == ["PREPARING_CROPS"] * 2
     assert status_of(pose)["status"] == "COMPLETED"
     assert "litpose crop" in (pose / "train_stdout.log").read_text()
+    # LPA wrote the boxes litpose crop reads, from the anchors l_paw (2+i, 3+i), r_paw (4+i, 5+i):
+    # centre (3+i, 4+i), side ceil(2 * 2.5) + 1 = 6.
+    boxes = pd.read_csv(det / "image_preds" / "CollectedData.csv" / "bbox.csv", index_col=0)
+    assert boxes.to_dict("split") == {
+        "index": ["labeled-data/a.png", "labeled-data/b.png"],
+        "columns": ["x", "y", "h", "w"],
+        "data": [[0, 1, 6, 6], [1, 2, 6, 6]],
+    }
 
 
 def test_subset_detector_gets_its_label_file_from_the_pose_label_file(project, fake_litpose):
@@ -169,8 +191,7 @@ def test_subset_detector_gets_its_label_file_from_the_pose_label_file(project, f
     det_labels = det / DETECTOR_LABELS
     argv = [c["argv"] for c in calls(fake_litpose)]
     assert argv[0] == ["predict", str(det), str(det_labels), "--overwrite", "--skip_viz"]
-    assert argv[1] == ["create_bbox", str(det), str(det_labels), "--crop_size", "300"]
-    assert argv[2] == [
+    assert argv[1] == [
         "crop", str(det), str(data_dir / "CollectedData.csv"),
         "--bbox_dir", str(det / "image_preds" / Path(DETECTOR_LABELS).name),
     ]
@@ -183,15 +204,33 @@ def test_failed_crop_step_fails_the_model_without_training(project, fake_litpose
     data_dir, model_base = project
     make_model(model_base, data_dir, "det", "COMPLETED")
     pose = make_pose(model_base, data_dir)
-    monkeypatch.setenv("FAKE_LITPOSE_FAIL", "create_bbox")
+    monkeypatch.setenv("FAKE_LITPOSE_FAIL", "crop")
 
     assert run_to_end(pose, model_base) != 0
 
-    assert [c["argv"][0] for c in calls(fake_litpose)] == ["predict", "create_bbox"]
+    assert [c["argv"][0] for c in calls(fake_litpose)] == ["predict", "crop"]
     st = status_of(pose)
     assert st["status"] == "FAILED"
-    assert "litpose create_bbox" in st["error"]
+    assert "litpose crop" in st["error"]
     assert "fake failure" in (pose / "train_stderr.log").read_text()
+
+
+def test_training_boxes_leave_out_anchors_below_the_confidence_threshold(project, fake_litpose, monkeypatch):
+    """The training crops use the threshold that inference passes to LP, and the log warns about the anchor."""
+    data_dir, model_base = project
+    det = make_model(model_base, data_dir, "det", "COMPLETED")
+    pose = make_pose(model_base, data_dir, crop_ratio=2.0, detector_confidence_thresh=0.5)
+    # tailbase (6+i, 7+i) is far from the others and the detector is unsure of it.
+    monkeypatch.setenv("FAKE_LIKELIHOOD", json.dumps({"tailbase": 0.02}))
+
+    assert run_to_end(pose, model_base) == 0
+
+    boxes = pd.read_csv(det / "image_preds" / "CollectedData.csv" / "bbox.csv", index_col=0)
+    # nose (0,1), l_paw (2,3), r_paw (4,5): centre (2,3), side 2 * 4 = 8. With tailbase: 12.
+    assert boxes.loc["labeled-data/a.png"].tolist() == [-2, -1, 8, 8]
+    log = (pose / "train_stdout.log").read_text()
+    assert "mean confidence 0.02 for anchor keypoint tailbase" in log
+    assert "0 frames had fewer than 2 usable anchors" in log
 
 
 def test_subset_detector_label_file_is_rewritten_before_it_trains(project, fake_litpose):

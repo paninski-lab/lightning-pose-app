@@ -95,7 +95,9 @@ def test_eks_member_on_a_detector_runs_behind_it(register_project, monkeypatch):
     ran = _run(monkeypatch, "cz-eks", plan)
     assert member.model_dir.name == "pose"
     cmd = _without_lp_version(ran[0])
-    assert cmd[cmd.index("--detector"):] == ["--detector", str(det), "--crop_size", "320"]
+    assert cmd[cmd.index("--detector"):] == [
+        "--detector", str(det), "--crop_size", "320", "--detector_confidence_thresh", "0.0",
+    ]
 
 
 def test_skipped_with_a_reason_when_the_detector_is_missing_or_unfinished(

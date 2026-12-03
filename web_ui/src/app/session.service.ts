@@ -726,6 +726,17 @@ export class SessionService {
     return resp;
   }
 
+  /** A detector's mean confidence per keypoint on the labeled frames; null until it has trained. */
+  async getDetectorConfidence(
+    modelRelativePath: string,
+  ): Promise<Record<string, number> | null> {
+    const resp = (await this.rpc.call('getDetectorConfidence', {
+      projectKey: this.getProjectKeyOrThrow(),
+      modelRelativePath,
+    })) as { mean_confidence: Record<string, number> | null };
+    return resp.mean_confidence;
+  }
+
   /** Start a background inference task for the given models and sessions, returning the task ID. */
   async inferTask(
     models: string[],

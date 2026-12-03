@@ -48,8 +48,10 @@ function makeSessionServiceMock(defaultConfig: object = {}) {
     'writeDefaultModelConfig',
     'recommendModelConfig',
     'listModels',
+    'getDetectorConfidence',
   ]);
   mock.listModels.and.returnValue(Promise.resolve({ models: [] }));
+  mock.getDetectorConfidence.and.returnValue(Promise.resolve(null));
   mock.getYamlFile.and.returnValue(Promise.resolve(null));
   mock.getDefaultYamlFile.and.returnValue(Promise.resolve(defaultConfig));
   mock.getDefaultMultiviewYamlFile.and.returnValue(
@@ -798,6 +800,13 @@ describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
     // Anchor keypoints are the detector's; uncheck one.
     expect(q(fixture, 'Anchor keypoint nose')).toBeNull();
     q<HTMLInputElement>(fixture, 'Anchor keypoint tailbase')!.click();
+    const thresh = q<HTMLInputElement>(
+      fixture,
+      'Detector confidence threshold',
+    )!;
+    expect(thresh.value).toBe('0.5');
+    thresh.value = '0.3';
+    thresh.dispatchEvent(new Event('input'));
     fixture.detectChanges();
 
     await create(fixture);
@@ -810,7 +819,7 @@ describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
           crop_ratio: 2.5,
           crop_size: null,
           anchor_keypoints: ['l_paw', 'r_paw'],
-          detector_confidence_thresh: null,
+          detector_confidence_thresh: 0.3,
         },
       },
     );
@@ -839,6 +848,13 @@ describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
       fixture.nativeElement.querySelector('[data-testid="box-locked"]')
         .textContent,
     ).toContain('pose_on_det2');
+    // Its cropzoom.yaml predates the threshold: 0, every anchor.
+    const thresh = q<HTMLInputElement>(
+      fixture,
+      'Detector confidence threshold',
+    )!;
+    expect(thresh.value).toBe('0');
+    expect(thresh.disabled).toBeTrue();
 
     await create(fixture);
     expect(session.createTrainingTask.calls.mostRecent().args[2]).toEqual({
@@ -847,9 +863,43 @@ describe('CreateModelDialogComponent — crop and zoom (#209)', () => {
         crop_ratio: null,
         crop_size: 320,
         anchor_keypoints: ['nose', 'tailbase'],
-        detector_confidence_thresh: null,
+        detector_confidence_thresh: 0,
       },
     });
+  });
+
+  it('warns about an anchor keypoint the detector is rarely sure of', async () => {
+    const { fixture, session } = await open();
+    session.getDetectorConfidence.and.returnValue(
+      Promise.resolve({ l_paw: 0.98, r_paw: 0.5, tailbase: 0.03 }),
+    );
+    await chooseDetector(fixture, 'det');
+    expect(session.getDetectorConfidence).toHaveBeenCalledWith('det');
+    const warnings = () =>
+      Array.from(
+        fixture.nativeElement.querySelectorAll(
+          '[data-testid="low-confidence-anchor"]',
+        ) as NodeListOf<HTMLElement>,
+      ).map((p) => p.querySelector('code')!.textContent);
+    expect(warnings()).toEqual(['tailbase']);
+
+    // Left out of the anchors: no warning.
+    q<HTMLInputElement>(fixture, 'Anchor keypoint tailbase')!.click();
+    fixture.detectChanges();
+    expect(warnings()).toEqual([]);
+  });
+
+  it('refuses a confidence threshold of 1 or more', async () => {
+    const { fixture, component } = await open();
+    await chooseDetector(fixture, 'det');
+    const thresh = q<HTMLInputElement>(
+      fixture,
+      'Detector confidence threshold',
+    )!;
+    thresh.value = '1';
+    thresh.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(component.formInvalidReason()).toContain('confidence threshold');
   });
 
   it('a detector can train on some of the keypoints', async () => {
