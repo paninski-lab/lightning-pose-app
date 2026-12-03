@@ -11,13 +11,13 @@ describe('SessionService session/view grouping', () => {
   let service: SessionService;
   let rpcPaths: string[];
 
-  function setUp(views: string[]) {
+  function setUp(views: string[], keypointNames = ['nose']) {
     const projectInfo = {
       projectInfo: {
         data_dir: '/data',
         model_dir: '/models',
         views,
-        keypoint_names: ['nose'],
+        keypoint_names: keypointNames,
         ignored_video_dirs: [],
       },
       projectContext: () => ({ key: 'p' }),
@@ -97,5 +97,27 @@ describe('SessionService session/view grouping', () => {
         .getPredictionFilesForSession('trial_cam10')
         .map((p) => p.viewName),
     ).toEqual(['unknown']);
+  });
+
+  it('lists every project keypoint in the Viewer, not only those of the first prediction file (#209)', async () => {
+    // A crop-and-zoom detector on 2 keypoints writes its own video predictions; its file sorts first.
+    setUp([], ['nose', 'l_paw', 'r_paw', 'tail']);
+    rpcPaths = ['det/video_preds/s1.csv', 'pose/video_preds/s1.csv'];
+    spyOn(
+      service as unknown as { getPredictionFile: () => Promise<string> },
+      'getPredictionFile',
+    ).and.resolveTo(
+      'scorer,a,a,a,a,a,a\nbodyparts,l_paw,l_paw,l_paw,tail,tail,tail\ncoords,x,y,likelihood,x,y,likelihood\n',
+    );
+    await service.loadPredictionIndex();
+    const info = TestBed.inject(ProjectInfoService) as unknown as {
+      setAllKeypoints: jasmine.Spy;
+    };
+    expect(info.setAllKeypoints).toHaveBeenCalledWith([
+      'nose',
+      'l_paw',
+      'r_paw',
+      'tail',
+    ]);
   });
 });

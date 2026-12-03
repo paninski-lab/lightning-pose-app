@@ -26,6 +26,7 @@ import _ from 'lodash';
 import {
   EksSmoother,
   ModelListResponse,
+  CropZoomConfig,
   ModelRecommendation,
 } from './modelconf';
 import { PROJECT_VIDEO_MP4_GLOB } from './project-video-paths';
@@ -427,7 +428,17 @@ export class SessionService {
   }
 
   private async initKeypoints() {
-    /** Gets the list of keypoints from the first CSV file */
+    /**
+     * The project's keypoints; without them, those of the first prediction file.
+     * A model can predict a subset (a crop-and-zoom detector), so the first
+     * file may not have them all.
+     */
+    const projectKeypoints =
+      this.projectInfoService.projectInfo?.keypoint_names ?? [];
+    if (projectKeypoints.length > 0) {
+      this.projectInfoService.setAllKeypoints([...projectKeypoints]);
+      return;
+    }
     if (this.predictionFiles.length === 0) return;
 
     const csvFile = await this.getPredictionFile(this.predictionFiles[0]);
@@ -673,11 +684,18 @@ export class SessionService {
   async createTrainingTask(
     modelName: string,
     configYaml: string,
+    options: {
+      /** A pose model on crops from a detector (writes cropzoom.yaml). */
+      cropzoom?: CropZoomConfig;
+      /** A detector on some of the project's keypoints. */
+      detectorKeypoints?: string[];
+    } = {},
   ): Promise<void> {
     await this.rpc.call('createTrainTask', {
       projectKey: this.getProjectKeyOrThrow(),
       modelName,
       configYaml,
+      ...options,
     });
   }
 
@@ -858,4 +876,6 @@ export interface InferRun {
 export interface ResolveInferenceResponse {
   runs: InferRun[];
   skipped_count: number;
+  /** Models that won't run, with the reason (e.g. a crop-and-zoom model whose detector is gone). */
+  blocked?: string[];
 }
