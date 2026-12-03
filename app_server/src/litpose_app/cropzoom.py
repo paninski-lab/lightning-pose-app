@@ -213,17 +213,31 @@ def trained_paths(det_dir: Path, csv_file: str) -> dict[str, str]:
     }
 
 
-def repoint_pose_config(config: dict, det_dir: Path, project_data_dir: Path) -> bool:
-    """Point a trained crop-and-zoom pose model's config at ``det_dir``. Returns whether it changed.
+def is_trained_pose_config(config: dict) -> bool:
+    """Whether a crop-and-zoom pose model's config is the one ``litpose train --detector_model`` saved.
 
-    A pose model that has not trained yet still names the project data folder; LP
-    replaces those paths when it trains, so it is left alone.
+    LP replaces the data paths with the detector's crops when it trains, so a trained config
+    names ``cropped_<labels>.csv`` or a ``cropped_images`` folder. Until then the config names
+    the project's label file and folder, wherever the project is now.
     """
     data = config.get("data")
-    if not isinstance(data, dict) or not isinstance(data.get("csv_file"), str):
+    if not isinstance(data, dict):
         return False
-    if data.get("data_dir") in (None, str(project_data_dir)):
+    csv_file, data_dir = data.get("csv_file"), data.get("data_dir")
+    return (isinstance(csv_file, str) and Path(csv_file).name.startswith("cropped_")) or (
+        isinstance(data_dir, str) and Path(data_dir).name == "cropped_images"
+    )
+
+
+def repoint_pose_config(config: dict, det_dir: Path) -> bool:
+    """Point a trained crop-and-zoom pose model's config at ``det_dir``. Returns whether it changed.
+
+    An untrained one (see ``is_trained_pose_config``) is not touched: it trains from the
+    project label file, and LP replaces those paths when it trains.
+    """
+    if not is_trained_pose_config(config):
         return False
+    data = config["data"]
     want = trained_paths(det_dir, data["csv_file"])
     changed = False
     for key in ("data_dir", "video_dir", "csv_file"):

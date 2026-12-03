@@ -542,13 +542,12 @@ def rename_model(
     shutil.move(model_dir, new_dir)
     _update_references(
         Path(project.paths.model_dir),
-        Path(project.paths.data_dir),
         Path(request.modelRelativePath).as_posix(),
         Path(request.newModelName).as_posix(),
     )
 
 
-def _update_references(model_base: Path, data_dir: Path, old: str, new: str) -> None:
+def _update_references(model_base: Path, old: str, new: str) -> None:
     """After a rename, point EKS models and crop-and-zoom pose models at the model's new name."""
     new_dir = (model_base / new).resolve()
     for d in iter_model_dirs(model_base):
@@ -568,7 +567,7 @@ def _update_references(model_base: Path, data_dir: Path, old: str, new: str) -> 
         cropzoom.write_cropzoom(d, cz.model_copy(update={"detector": new}))
         config_path = d / "config.yaml"
         config = yaml.safe_load(config_path.read_text()) or {}
-        if cropzoom.repoint_pose_config(config, new_dir, data_dir):
+        if cropzoom.repoint_pose_config(config, new_dir):
             config_path.write_text(yaml.dump(config, default_flow_style=False, sort_keys=False))
 
 

@@ -170,17 +170,43 @@ def test_moved_project_points_crop_and_zoom_models_at_the_current_detector(tmp_p
     assert needs_migration(paths) is False
 
 
-def test_untrained_crop_and_zoom_model_is_left_alone(tmp_path):
-    from litpose_app.cropzoom import CropZoomConfig, write_cropzoom
+def test_untrained_crop_and_zoom_model_in_a_moved_project_gets_the_ordinary_fix(tmp_path):
+    """A pose model still PENDING (detector present) trains from the project label file.
 
-    pose = tmp_path / "models" / "pose"
-    pose.mkdir(parents=True)
-    _write_config(pose / "config.yaml", str(tmp_path), video_dir=str(tmp_path / "videos"))
-    write_cropzoom(pose, CropZoomConfig(detector="det", crop_ratio=2.0))
+    Pointing it at the detector's crops would crop them again (labels shifted twice).
+    """
+    import json
+
+    det, pose = _cropzoom_project(tmp_path)
+    pending = {
+        "data": {
+            "data_dir": "/old/project",
+            "video_dir": "/old/project/videos",
+            "csv_file": "CollectedData.csv",
+        }
+    }
+    (pose / "config.yaml").write_text(yaml.dump(pending, sort_keys=False))
+    (pose / "train_status.json").write_text(json.dumps({"status": "PENDING"}))
     paths = ProjectPaths(data_dir=tmp_path)
-    assert needs_migration(paths) is False
+    assert needs_migration(paths) is True
+
     migrate(paths)
-    assert yaml.safe_load((pose / "config.yaml").read_text())["data"]["data_dir"] == str(tmp_path)
+
+    data = yaml.safe_load((pose / "config.yaml").read_text())["data"]
+    assert data["data_dir"] == str(tmp_path)
+    assert data["video_dir"] == str(tmp_path / "videos")
+    assert data["csv_file"] == "CollectedData.csv"
+    assert needs_migration(paths) is False
+
+
+def test_untrained_crop_and_zoom_model_in_place_is_left_alone(tmp_path):
+    det, pose = _cropzoom_project(tmp_path)
+    here = {"data": {"data_dir": str(tmp_path), "csv_file": "CollectedData.csv"}}
+    (pose / "config.yaml").write_text(yaml.dump(here, sort_keys=False))
+    before = (pose / "config.yaml").read_text()
+    paths = ProjectPaths(data_dir=tmp_path)
+    migrate(paths)
+    assert (pose / "config.yaml").read_text() == before
 
 
 def test_crop_and_zoom_model_with_its_detector_gone_is_not_pointed_at_the_project(tmp_path):

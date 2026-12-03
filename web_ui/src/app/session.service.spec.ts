@@ -100,7 +100,7 @@ describe('SessionService session/view grouping', () => {
   });
 
   it('lists every project keypoint in the Viewer, not only those of the first prediction file (#209)', async () => {
-    // A crop-and-zoom detector on 2 keypoints writes its own video predictions; its file sorts first.
+    // A detector on 2 keypoints (crop and zoom) after inference on it; its file sorts first.
     setUp([], ['nose', 'l_paw', 'r_paw', 'tail']);
     rpcPaths = ['det/video_preds/s1.csv', 'pose/video_preds/s1.csv'];
     spyOn(

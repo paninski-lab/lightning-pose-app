@@ -231,6 +231,30 @@ def test_renaming_a_detector_updates_its_pose_models(client: TestClient, registe
     assert config["eval"]["test_videos_directory"] == str(new_det / "cropped_videos")
 
 
+def test_renaming_a_detector_leaves_an_untrained_pose_model_on_the_project_labels(
+    client: TestClient, register_project
+):
+    """Only a trained pose model points into the detector's crops; one still PENDING trains from the
+    project label file, however its data_dir is spelled (here with a trailing slash)."""
+    data_dir = single_view_project(register_project)
+    make_model(data_dir, "det")
+    assert create(client, data_dir, "pose", cropzoom={"detector": "det", "crop_ratio": 2.0}).status_code == 200
+    pose = data_dir / "models" / "pose"
+    config = yaml.safe_load((pose / "config.yaml").read_text())
+    config["data"]["data_dir"] = str(data_dir) + "/"
+    (pose / "config.yaml").write_text(yaml.safe_dump(config))
+    before = (pose / "config.yaml").read_text()
+
+    res = client.post(
+        "/app/v0/rpc/renameModel",
+        json={"projectKey": "demo", "modelRelativePath": "det", "newModelName": "det_v2"},
+    )
+    assert res.status_code == 200, res.text
+
+    assert yaml.safe_load((pose / "cropzoom.yaml").read_text())["detector"] == "det_v2"
+    assert (pose / "config.yaml").read_text() == before
+
+
 def test_renaming_an_eks_member_updates_ensemble_yaml(client: TestClient, register_project):
     data_dir = single_view_project(register_project)
     make_model(data_dir, "m1")

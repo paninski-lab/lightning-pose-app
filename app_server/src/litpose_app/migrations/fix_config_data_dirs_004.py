@@ -40,8 +40,8 @@ def _fix(cfg: Path, data: dict, paths: ProjectPaths) -> bool:
 
     - Ordinary models: data_dir is the project data folder; video_dir moves with it.
     - A crop-and-zoom pose model (cropzoom.yaml) that has trained: its paths point into its
-      detector's current folder (cropped images and labels). Untrained, or with its
-      detector gone, it is left alone.
+      detector's current folder (cropped images and labels); with its detector gone, it is
+      left alone. Untrained, it still trains from the project labels: the ordinary fix.
     - A detector on a keypoint subset (detector.yaml): its label file is in its own folder.
     """
     data_section = data.get("data")
@@ -50,11 +50,11 @@ def _fix(cfg: Path, data: dict, paths: ProjectPaths) -> bool:
     model_dir = cfg.parent
 
     cz = cropzoom.read_cropzoom(model_dir)
-    if cz is not None:
+    if cz is not None and cropzoom.is_trained_pose_config(data):
         det_dir = paths.model_dir / cz.detector
         if not (det_dir / "config.yaml").is_file():
             return False
-        return cropzoom.repoint_pose_config(data, det_dir, paths.data_dir)
+        return cropzoom.repoint_pose_config(data, det_dir)
 
     changed = False
     if "data_dir" in data_section and data_section["data_dir"] != str(paths.data_dir):
