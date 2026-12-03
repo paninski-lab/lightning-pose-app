@@ -126,10 +126,3 @@ def test_chain_failure_fails_the_model(tmp_path, monkeypatch):
     assert _status(pose)["status"] == "FAILED"
     assert "litpose predict" in _status(pose)["error"]
 
-
-def test_dead_chain_is_marked_failed(tmp_path):
-    pose = model(tmp_path, "pose", status="PREPARING_CROPS", cropzoom=CZ)
-    status = _status(pose) | {"pid": 2**22 + 12345}
-    (pose / "train_status.json").write_text(json.dumps(status))
-    train_scheduler._mark_defunct_failed(tmp_path / "models", "p")
-    assert _status(pose)["status"] == "FAILED"

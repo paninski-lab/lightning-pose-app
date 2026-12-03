@@ -141,28 +141,6 @@ def _fail(model_dir: Path, message: str) -> None:
         err.write(f"[LPA] {message}\n")
 
 
-def _mark_defunct_failed(base: Path, project_key: str) -> None:
-    """Mark tasks whose process died as FAILED, and clear their GPU task if it is still shown."""
-    for d in [p for p in base.iterdir() if p.is_dir()]:
-        status_path = d / "train_status.json"
-        ts = _read_status(status_path)
-        if (
-            ts
-            and ts.status in ("STARTING", "STARTED", "PREPARING_CROPS", "TRAINING", "EVALUATING")
-            and ts.pid
-            and not _is_pid_alive(ts.pid)
-        ):
-            _write_status(status_path, TrainStatus(status="FAILED", pid=ts.pid))
-            logger.info("Marked %s as FAILED due to defunct PID %s", d.name, ts.pid)
-            # Also clear the GPU task if it matches this defunct task.
-            # This prevents the UI from showing a stuck active task after it failed.
-            defunct_task_id = f"train:{project_key}:{d.name}"
-            current_gpu_task = read_gpu_task()
-            if current_gpu_task and current_gpu_task.get("taskId") == defunct_task_id:
-                clear_gpu_task()
-                logger.info("Cleared stale GPU task info for defunct task %s", defunct_task_id)
-
-
 def _next_launchable(base: Path) -> Path | None:
     """The first PENDING model that can start now.
 
@@ -250,7 +228,25 @@ def train_scheduler_loop(poll_interval_seconds: float = 2.0) -> None:
                     )
                     continue
 
-                _mark_defunct_failed(base, project_key)
+                # Mark any tasks whose process died as FAILED
+                for d in [p for p in base.iterdir() if p.is_dir()]:
+                    status_path = d / "train_status.json"
+                    ts = _read_status(status_path)
+                    if (
+                        ts
+                        and ts.status in ("STARTING", "STARTED", "PREPARING_CROPS", "TRAINING", "EVALUATING")
+                        and ts.pid
+                        and not _is_pid_alive(ts.pid)
+                    ):
+                        _write_status(status_path, TrainStatus(status="FAILED", pid=ts.pid))
+                        logger.info("Marked %s as FAILED due to defunct PID %s", d.name, ts.pid)
+                        # Also clear the GPU task if it matches this defunct task.
+                        # This prevents the UI from showing a stuck active task after it failed.
+                        defunct_task_id = f"train:{project_key}:{d.name}"
+                        current_gpu_task = read_gpu_task()
+                        if current_gpu_task and current_gpu_task.get("taskId") == defunct_task_id:
+                            clear_gpu_task()
+                            logger.info("Cleared stale GPU task info for defunct task %s", defunct_task_id)
 
                 next_dir = _next_launchable(base)
                 if next_dir is None:
