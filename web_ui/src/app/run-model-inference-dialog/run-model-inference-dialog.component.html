@@ -77,7 +77,10 @@
               · {{ r.skipped_count }} already done (skipped)</span
             >
           }
-          @if (r.runs.length === 0) {
+          @for (line of r.blocked ?? []; track line) {
+            <p class="text-warning m-0">{{ line }}</p>
+          }
+          @if (r.runs.length === 0 && !r.blocked?.length) {
             <span class="badge badge-success badge-sm ml-2"
               >All up to date</span
             >

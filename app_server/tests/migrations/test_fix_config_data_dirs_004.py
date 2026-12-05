@@ -110,3 +110,20 @@ def test_migrate_no_video_dir_field(tmp_path):
     result = yaml.safe_load((model_dir / "config.yaml").read_text())
     assert result["data"]["data_dir"] == str(tmp_path)
     assert "video_dir" not in result["data"]
+
+
+def test_trained_cropzoom_model_left_alone_untrained_fixed(tmp_path):
+    """LP points a trained crop-and-zoom model at its detector's crops (csv_file cropped_*)."""
+    det_crops = "/old/models/det/cropped_images"
+    trained = {"data_dir": det_crops, "csv_file": "/old/models/det/image_preds/C.csv/cropped_C.csv"}
+    for name, data in [("trained", trained), ("untrained", {"data_dir": "/old/data", "csv_file": "C.csv"})]:
+        model_dir = tmp_path / "models" / name
+        model_dir.mkdir(parents=True)
+        (model_dir / "cropzoom.yaml").write_text("detector: det\ncrop_size: 256\n")
+        (model_dir / "config.yaml").write_text(yaml.dump({"data": data}))
+    paths = ProjectPaths(data_dir=tmp_path)
+    migrate(paths)
+    assert yaml.safe_load((tmp_path / "models" / "trained" / "config.yaml").read_text())["data"] == trained
+    untrained = yaml.safe_load((tmp_path / "models" / "untrained" / "config.yaml").read_text())
+    assert untrained["data"]["data_dir"] == str(tmp_path)
+    assert needs_migration(paths) is False

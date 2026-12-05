@@ -116,3 +116,31 @@ describe('ModelDetailComponent', () => {
     expect(pre?.textContent).toContain('smooth_param: 0.5');
   });
 });
+
+describe('ModelDetailComponent — crop and zoom', () => {
+  it('names the detector and shows why LPA failed the model', async () => {
+    await TestBed.configureTestingModule({
+      imports: [ModelDetailComponent],
+      providers: [
+        {
+          provide: ProjectInfoService,
+          useValue: { projectInfo: { model_dir: '/m' } },
+        },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(ModelDetailComponent);
+    fixture.componentRef.setInput('selectedModel', {
+      model_relative_path: 'pose',
+      model_kind: 'normal',
+      config: { model: { model_type: 'heatmap', losses_to_use: [] } },
+      cropzoom_config: { detector: 'det' },
+      status: { status: 'FAILED', error: "Detector model 'det' failed" },
+    });
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Crop and zoom, detector: det');
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      "Detector model 'det' failed",
+    );
+  });
+});

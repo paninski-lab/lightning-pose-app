@@ -2,6 +2,14 @@
   <div class="px-4 py-3 bg-base-100/50">
     <h2 class="text-xl font-bold truncate">{{ model.model_relative_path | path }}</h2>
     <div class="text-xs opacity-60 mb-2">{{ mc_util()?.type | modelType }}</div>
+    @if (model.cropzoom_config; as cz) {
+      <div class="text-xs opacity-60 mb-2">
+        Crop and zoom, detector: {{ cz.detector }}
+      </div>
+    }
+    @if (model.status?.error; as error) {
+      <div role="alert" class="alert alert-error text-sm py-1 mb-2">{{ error }}</div>
+    }
     <app-path-display [path]="modelDirAbsolutePath()" />
   </div>
 }

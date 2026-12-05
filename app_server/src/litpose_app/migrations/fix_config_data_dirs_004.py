@@ -34,6 +34,14 @@ def _find_model_configs(model_dir: Path) -> list[Path]:
     return configs
 
 
+def _is_trained_cropzoom(cfg: Path, data_section: dict) -> bool:
+    """A crop-and-zoom pose model LP has trained: its config points at the detector's crops."""
+    csv_file = data_section.get("csv_file")
+    return (cfg.parent / "cropzoom.yaml").is_file() and isinstance(csv_file, str) and Path(
+        csv_file
+    ).name.startswith("cropped_")
+
+
 def needs_migration(paths: ProjectPaths) -> bool:
     """Return True if any model config.yaml has a stale data_dir that doesn't match the project."""
     for cfg in _find_model_configs(paths.model_dir):
@@ -42,7 +50,7 @@ def needs_migration(paths: ProjectPaths) -> bool:
             if not isinstance(data, dict):
                 continue
             data_section = data.get("data", {})
-            if not isinstance(data_section, dict):
+            if not isinstance(data_section, dict) or _is_trained_cropzoom(cfg, data_section):
                 continue
             if data_section.get("data_dir") != str(paths.data_dir):
                 return True
@@ -60,7 +68,7 @@ def migrate(paths: ProjectPaths) -> None:
             if not isinstance(data, dict):
                 continue
             data_section = data.get("data")
-            if not isinstance(data_section, dict):
+            if not isinstance(data_section, dict) or _is_trained_cropzoom(cfg, data_section):
                 continue
             if "data_dir" not in data_section:
                 continue

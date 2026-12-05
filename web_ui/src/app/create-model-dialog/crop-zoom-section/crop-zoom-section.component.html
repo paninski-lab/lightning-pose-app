@@ -1,0 +1,84 @@
+<fieldset class="fieldset my-4" [formGroup]="form">
+  <h3 class="text-md mt-0!">Crop and zoom</h3>
+  <p class="m-0!">
+    For a small animal in a large frame: a detector model finds the animal, and
+    this model trains on crops around it. The detector is an ordinary model in
+    this project.
+  </p>
+  <select class="select" formControlName="detector" aria-label="Detector">
+    <option value="">No detector (full frames)</option>
+    @for (m of detectorOptions(); track m.model_relative_path) {
+      <option [value]="m.model_relative_path">
+        {{ m.model_relative_path }}
+      </option>
+    }
+  </select>
+
+  @if (values().detector) {
+    <p class="m-0!">Only supervised models can train on crops.</p>
+    @if (lockedBy(); as pose) {
+      <p class="m-0!" role="status">
+        The box is locked: {{ pose.model_relative_path }} already uses this
+        detector, and Lightning Pose keeps one set of crops per detector.
+      </p>
+    }
+    <label class="label" for="cz-box-mode">Box size</label>
+    <select id="cz-box-mode" class="select" formControlName="boxMode">
+      <option value="size">Fixed size in pixels</option>
+      <option value="ratio">Ratio of the keypoint spread (advanced)</option>
+    </select>
+    @if (values().boxMode === "size") {
+      <input
+        type="number"
+        class="input"
+        formControlName="cropSize"
+        aria-label="Crop size in pixels"
+        (input)="sizeEdited.set(true)"
+      />
+      @if (suggestion()?.suggested_crop_size; as size) {
+        <p class="m-0!">Suggested from the labels: {{ size }} px.</p>
+      }
+      @if (lowCoverage().length) {
+        <p class="m-0! text-warning" role="alert">
+          Under 95% of the labels of {{ lowCoverage().join(", ") }} fit inside
+          this crop. A larger size keeps them.
+        </p>
+      }
+    } @else {
+      <input
+        type="number"
+        step="0.1"
+        class="input"
+        formControlName="cropRatio"
+        aria-label="Crop ratio"
+      />
+    }
+
+    <p class="m-0!">Anchor keypoints (the box is centred on them)</p>
+    <div class="flex flex-wrap gap-3">
+      @for (kp of keypoints(); track kp) {
+        <label class="flex gap-1 items-center">
+          <input
+            type="checkbox"
+            class="checkbox checkbox-sm"
+            [checked]="isAnchor(kp)"
+            [disabled]="!!lockedBy()"
+            (change)="toggleAnchor(kp, $any($event.target).checked)"
+          />
+          {{ kp }}
+        </label>
+      }
+    </div>
+
+    <label class="label" for="cz-thresh"
+      >Detector confidence threshold (anchors below it are left out)</label
+    >
+    <input
+      id="cz-thresh"
+      type="number"
+      step="0.05"
+      class="input"
+      formControlName="thresh"
+    />
+  }
+</fieldset>

@@ -13,7 +13,7 @@ from pathlib import Path
 import portalocker
 import psutil
 
-from . import deps
+from . import cropzoom, deps
 from .routes.models import TrainStatus
 from .utils.gpu_lock import clear_gpu_task, gpu_lock_nonblocking, read_gpu_task
 
@@ -104,8 +104,12 @@ def _write_status(path: Path, status: TrainStatus) -> None:
     tmp.replace(path)
 
 
-def _launch_training(model_dir: Path) -> subprocess.Popen:
-    """Spawn a litpose train subprocess for model_dir, updating train_status.json to STARTED."""
+def _launch_training(model_dir: Path, model_base: Path) -> subprocess.Popen:
+    """Spawn a litpose train subprocess for model_dir, updating train_status.json to STARTED.
+
+    A crop-and-zoom pose model runs ``tasks.cropzoom_train`` instead (crops, then train),
+    as one process so the GPU lock covers it, with status PREPARING_CROPS.
+    """
     config_path = model_dir / "config.yaml"
     status_path = model_dir / "train_status.json"
     stdout_path = model_dir / "train_stdout.log"
@@ -113,25 +117,55 @@ def _launch_training(model_dir: Path) -> subprocess.Popen:
 
     _write_status(status_path, TrainStatus(status="STARTING"))
 
+    cmd = ["litpose", "train", str(config_path), "--output_dir", str(model_dir)]
+    running = "STARTED"
+    if (cz := cropzoom.read_cropzoom(model_dir)) is not None:
+        det_dir = model_base / cz.detector
+        cmd = [sys.executable, "-m", "litpose_app.tasks.cropzoom_train", str(model_dir), str(det_dir)]
+        running = "PREPARING_CROPS"
+
     with open(stdout_path, "ab", buffering=0) as out, open(
         stderr_path, "ab", buffering=0
     ) as err:
-        proc = subprocess.Popen(
-            [
-                "litpose",
-                "train",
-                str(config_path),
-                "--output_dir",
-                str(model_dir),
-            ],
-            stdout=out,
-            stderr=err,
-            cwd=str(model_dir),
-        )
+        proc = subprocess.Popen(cmd, stdout=out, stderr=err, cwd=str(model_dir))
 
-    _write_status(status_path, TrainStatus(status="STARTED", pid=proc.pid))
+    _write_status(status_path, TrainStatus(status=running, pid=proc.pid))
     logger.info("Launched training pid=%s for %s", proc.pid, model_dir)
     return proc
+
+
+def _fail(model_dir: Path, message: str) -> None:
+    """Mark a task FAILED with a message, also written to its stderr log."""
+    _write_status(model_dir / "train_status.json", TrainStatus(status="FAILED", error=message))
+    with open(model_dir / "train_stderr.log", "a") as err:
+        err.write(f"[LPA] {message}\n")
+
+
+def _next_launchable(base: Path) -> Path | None:
+    """The first PENDING model that can start now.
+
+    A crop-and-zoom pose model stays PENDING while its detector trains, and fails with a
+    message when the detector failed or is gone.
+    """
+    for d in sorted(p for p in base.iterdir() if p.is_dir()):
+        ts = _read_status(d / "train_status.json")
+        if not ts or ts.status != "PENDING":
+            continue
+        try:
+            cz = cropzoom.read_cropzoom(d)
+        except Exception as e:
+            _fail(d, f"{cropzoom.CROPZOOM_FILE} could not be read: {e}")
+            continue
+        problem = cz and cropzoom.detector_problem(base, cz.detector)
+        if not problem:
+            return d
+        if cropzoom.read_status(base / cz.detector) not in _WAIT_FOR:
+            _fail(d, problem)
+    return None
+
+
+# Detector statuses a crop-and-zoom pose model waits through.
+_WAIT_FOR = ("PENDING", "STARTING", "STARTED", "PREPARING_CROPS", "TRAINING", "EVALUATING", "PAUSED")
 
 
 def train_scheduler_loop(poll_interval_seconds: float = 2.0) -> None:
@@ -200,7 +234,7 @@ def train_scheduler_loop(poll_interval_seconds: float = 2.0) -> None:
                     ts = _read_status(status_path)
                     if (
                         ts
-                        and ts.status in ("STARTING", "STARTED", "TRAINING", "EVALUATING")
+                        and ts.status in ("STARTING", "STARTED", "PREPARING_CROPS", "TRAINING", "EVALUATING")
                         and ts.pid
                         and not _is_pid_alive(ts.pid)
                     ):
@@ -214,16 +248,12 @@ def train_scheduler_loop(poll_interval_seconds: float = 2.0) -> None:
                             clear_gpu_task()
                             logger.info("Cleared stale GPU task info for defunct task %s", defunct_task_id)
 
-                # Find first PENDING task
-                pending_dirs = [
-                    d for d in sorted(p for p in base.iterdir() if p.is_dir())
-                    if (ts := _read_status(d / "train_status.json")) and ts.status == "PENDING"
-                ]
-                if not pending_dirs:
+                next_dir = _next_launchable(base)
+                if next_dir is None:
                     continue
 
                 # Try to acquire the GPU lock (non-blocking — inference may be running)
-                task_id = f"train:{project_key}:{pending_dirs[0].relative_to(base)}"
+                task_id = f"train:{project_key}:{next_dir.relative_to(base)}"
                 try:
                     ctx = gpu_lock_nonblocking("training", task_id, project_key=project_key)
                     ctx.__enter__()
@@ -231,11 +261,11 @@ def train_scheduler_loop(poll_interval_seconds: float = 2.0) -> None:
                     logger.debug("GPU busy (inference running), will retry.")
                     continue
 
-                proc = _launch_training(pending_dirs[0])
+                proc = _launch_training(next_dir, base)
                 _gpu_lock_ctx = ctx
                 _active_proc = proc
-                _active_model_dir = pending_dirs[0]
-                logger.info("Launched training for %s", pending_dirs[0].name)
+                _active_model_dir = next_dir
+                logger.info("Launched training for %s", next_dir.name)
                 break  # Only launch one task per cycle
 
         except Exception:

@@ -147,6 +147,15 @@
 
             </form>
           }
+          @if (!isMultiviewProject()) {
+            <app-crop-zoom-section
+              class="block px-4"
+              [class.hidden]="selectedTab() !== 'general'"
+              [csvFile]="labelCsvPath()"
+              [keypoints]="keypointNames"
+              (detectorChange)="onDetectorChange($event)"
+            />
+          }
           @if (selectedTab() === "data") {
             <form class="prose px-4" [formGroup]="dataForm">
               <fieldset class="fieldset my-4">

@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from .. import deps
+from .. import cropzoom, deps
 from ..calibration_paths import calibration_for_session
 from ..datatypes import Project
 from ..deps import ProjectInfoGetter
@@ -205,6 +205,7 @@ class InferStep:
     member_dirs: list[Path] = field(default_factory=list)   # for kind='eks'
     ensemble_config: dict = field(default_factory=dict)     # for kind='member' and 'eks'
     calibration: Path | None = None        # for nonlinear kind='eks'; None when the session has none
+    predict_args: list[str] = field(default_factory=list)  # --detector ... for a crop-and-zoom model
 
 
 @dataclass
@@ -212,6 +213,8 @@ class InferPlan:
     """The full ordered list of inference steps and a count of already-done skipped pairs."""
     steps: list[InferStep]
     skipped_count: int
+    # Models that can't run now, with the reason (a crop-and-zoom model's detector isn't ready).
+    blocked: list[str] = field(default_factory=list)
 
 
 # -----------------------------
@@ -325,10 +328,24 @@ def _build_infer_plan(
     steps: list[InferStep] = []
     skipped_count = 0
     seen_member_keys: set = set()
+    blocked: list[str] = []
+
+    def predict_args(model_dir: Path) -> list[str] | None:
+        """``--detector ...`` for a crop-and-zoom model; None (with a reason) when it can't run."""
+        try:
+            cz = cropzoom.read_cropzoom(model_dir)
+            problem = cz and cropzoom.detector_problem(model_base, cz.detector)
+        except Exception as e:
+            cz, problem = None, f"{cropzoom.CROPZOOM_FILE} could not be read ({e})"
+        if problem:
+            if (line := f"{model_dir.name} skipped: {problem}") not in blocked:
+                blocked.append(line)
+            return None
+        return cz.predict_args(model_base / cz.detector) if cz else []
 
     # Pass 1: normal models
     for model_dir in normal_model_dirs:
-        if not _is_model_completed(model_dir):
+        if not _is_model_completed(model_dir) or (args := predict_args(model_dir)) is None:
             continue
         for session in target_sessions:
             if (
@@ -342,6 +359,7 @@ def _build_infer_plan(
                     model_dir=model_dir,
                     session=session,
                     video_paths=sess_to_vids.get(session, []),
+                    predict_args=args,
                 ))
 
     # Pass 1 (continued): member models required by EKS models
@@ -353,6 +371,8 @@ def _build_infer_plan(
         for session in target_sessions:
             for member_dir in member_dirs:
                 if not _is_model_completed(member_dir):
+                    continue
+                if (member_args := predict_args(member_dir)) is None:
                     continue
                 key = (member_dir, session)
                 if key in seen_member_keys:
@@ -371,6 +391,7 @@ def _build_infer_plan(
                         video_paths=sess_to_vids.get(session, []),
                         member_of=eks_model_dir,
                         ensemble_config=ensemble_config,
+                        predict_args=member_args,
                     ))
 
     # Pass 2: EKS smoother steps
@@ -403,7 +424,7 @@ def _build_infer_plan(
                     calibration=calibration,
                 ))
 
-    return InferPlan(steps=steps, skipped_count=skipped_count)
+    return InferPlan(steps=steps, skipped_count=skipped_count, blocked=blocked)
 
 
 # -----------------------------
@@ -516,6 +537,8 @@ def _start_batch_inference_background(task_id: str, plan: InferPlan, project_key
                     if task_id in _cancel_requests:
                         return
                 set_status(task_id, status=InferenceStatus.RUNNING)
+                for line in plan.blocked:
+                    _append_log(task_id, f"[warning] {line}")
                 _run_steps(task_id, steps, total)
         except Exception as e:
             with _status_lock:
@@ -562,6 +585,7 @@ def _run_steps(task_id: str, steps: list[InferStep], total: int) -> None:
                 str(step.model_dir),
                 *[str(p) for p in step.video_paths],
                 "--skip_viz",
+                *step.predict_args,
             ]
             ret = _run_subprocess_with_logging(task_id, cmd)
             if ret != 0:
@@ -813,4 +837,4 @@ def resolve_inference(
             except ValueError:
                 run["member_of"] = str(step.member_of)
         runs.append(run)
-    return {"runs": runs, "skipped_count": plan.skipped_count}
+    return {"runs": runs, "skipped_count": plan.skipped_count, "blocked": plan.blocked}
