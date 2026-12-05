@@ -16,7 +16,7 @@ pip install lightning-pose lightning-pose-app
 litpose run_app
 ```
 
-Then open the host/port printed in the terminal, e.g. `http://localhost:4200`.
+Then open the address printed in the terminal (by default `http://127.0.0.1:8080`).
 
 Requires Linux or WSL, NVIDIA GPU with CUDA 12+, Python 3.10–3.12.
 
@@ -36,7 +36,7 @@ Bug reports with a clear repro can also go in [GitHub Issues](https://github.com
 
 See [CHANGELOG.md](CHANGELOG.md).
 
-- **Latest release (PyPI):** **[2.4.4.0](CHANGELOG.md#2440--2026-11-03)** — install with `pip install lightning-pose-app`.
+- **Latest release (PyPI):** **[2.5.0.0](CHANGELOG.md#2500--2026-12-04)** — install with `pip install lightning-pose-app`.
 - **Development on [`main`](https://github.com/paninski-lab/lightning-pose-app):** **[2.4.4.1.dev1](CHANGELOG.md#2441dev1)** — rolling changes; clone the repo and install editable (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Contributing

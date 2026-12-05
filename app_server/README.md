@@ -27,7 +27,7 @@ pip install lightning-pose lightning-pose-app
 litpose run_app
 ```
 
-Then open `http://localhost:4200` in your browser.
+Then open the address printed in the terminal (by default `http://127.0.0.1:8080`) in your browser.
 
 ## Documentation
 
