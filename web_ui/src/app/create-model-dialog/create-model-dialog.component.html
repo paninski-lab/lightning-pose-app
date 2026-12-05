@@ -47,7 +47,8 @@
             <form class="prose px-4" [formGroup]="generalForm">
               <fieldset class="fieldset my-4">
                 <h3 class="text-md mt-0!">Default config file</h3>
-                <p class="m-0!" data-testid="base-config">
+                <!-- min-w-0: a long path truncates instead of widening the column (#230). -->
+                <p class="m-0! min-w-0" data-testid="base-config">
                   @if (projectHasDefaultConfig() === true) {
                     The settings in this form are applied on top of the
                     project's default config:
