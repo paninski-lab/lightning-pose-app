@@ -56,7 +56,7 @@ def register_project(override_config: RootConfig, tmp_path):
 
         # Create project.yaml
         config_data = {
-            "view_names": views or ["camA", "camB"],
+            "view_names": views if views is not None else ["camA", "camB"],
             "keypoint_names": keypoints or ["nose", "tail"],
         }
         with open(data_dir / "project.yaml", "w") as f:
