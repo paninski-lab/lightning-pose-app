@@ -1,6 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ModelDetailComponent } from './model-detail.component';
 import { ProjectInfoService } from '../../project-info.service';
+import { ToastService } from '../../toast.service';
 
 describe('ModelDetailComponent', () => {
   let component: ModelDetailComponent;
@@ -142,5 +143,124 @@ describe('ModelDetailComponent — crop and zoom', () => {
     expect(el.querySelector('[role="alert"]')?.textContent).toContain(
       "Detector model 'det' failed",
     );
+  });
+});
+
+describe('ModelDetailComponent — log polling', () => {
+  afterEach(() => jasmine.clock().uninstall());
+
+  it('shows log text once when the server answers slower than the poll', async () => {
+    jasmine.clock().install();
+    const pending: (() => void)[] = [];
+    spyOn(window, 'fetch').and.callFake(
+      () =>
+        new Promise<Response>((resolve) => {
+          pending.push(() =>
+            resolve(
+              new Response('line\n', {
+                status: 206,
+                headers: { 'Content-Range': 'bytes 0-4/5' },
+              }),
+            ),
+          );
+        }),
+    );
+    await TestBed.configureTestingModule({
+      imports: [ModelDetailComponent],
+      providers: [
+        {
+          provide: ProjectInfoService,
+          useValue: { projectInfo: { model_dir: '/m' } },
+        },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(ModelDetailComponent);
+    fixture.componentRef.setInput('selectedModel', {
+      model_relative_path: 'pose',
+      model_kind: 'normal',
+      config: { model: { model_type: 'heatmap', losses_to_use: [] } },
+    });
+    fixture.detectChanges();
+    fixture.componentInstance.activeTab.set('logs');
+
+    // Two polls go by while the first requests are still waiting.
+    jasmine.clock().tick(3100);
+    jasmine.clock().uninstall();
+    pending.forEach((answer) => answer());
+    await new Promise((r) => setTimeout(r, 50));
+    fixture.detectChanges();
+
+    const stdout = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('.collapse'),
+    ).find((el) => el.textContent?.includes('train_stdout.log'));
+    expect(stdout?.querySelector('pre')?.textContent?.trim()).toBe('line');
+    fixture.destroy();
+  });
+});
+
+describe('ModelDetailComponent — hung log request', () => {
+  afterEach(() => jasmine.clock().uninstall());
+
+  it('asks for a log again after its request times out, without an error toast', async () => {
+    jasmine.clock().install();
+    // Stand-in for AbortSignal.timeout: the test decides when it fires.
+    const timeouts: AbortController[] = [];
+    spyOn(AbortSignal, 'timeout').and.callFake(() => {
+      const c = new AbortController();
+      timeouts.push(c);
+      return c.signal;
+    });
+    let calls = 0;
+    spyOn(window, 'fetch').and.callFake((_url, init) => {
+      calls++;
+      if (calls <= 2) {
+        // The first request for each log hangs until its signal aborts.
+        return new Promise<Response>((_resolve, reject) => {
+          const signal = init!.signal!;
+          signal.addEventListener('abort', () => reject(signal.reason));
+        });
+      }
+      return Promise.resolve(
+        new Response('line\n', {
+          status: 206,
+          headers: { 'Content-Range': 'bytes 0-4/5' },
+        }),
+      );
+    });
+    const toast = jasmine.createSpyObj('ToastService', ['showToast']);
+    await TestBed.configureTestingModule({
+      imports: [ModelDetailComponent],
+      providers: [
+        {
+          provide: ProjectInfoService,
+          useValue: { projectInfo: { model_dir: '/m' } },
+        },
+        { provide: ToastService, useValue: toast },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(ModelDetailComponent);
+    fixture.componentRef.setInput('selectedModel', {
+      model_relative_path: 'pose',
+      model_kind: 'normal',
+      config: { model: { model_type: 'heatmap', losses_to_use: [] } },
+    });
+    fixture.detectChanges();
+    fixture.componentInstance.activeTab.set('logs');
+
+    timeouts.forEach((c) =>
+      c.abort(new DOMException('timed out', 'TimeoutError')),
+    );
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    jasmine.clock().tick(1600);
+    jasmine.clock().uninstall();
+    await new Promise((r) => setTimeout(r, 50));
+    fixture.detectChanges();
+
+    const stdout = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('.collapse'),
+    ).find((el) => el.textContent?.includes('train_stdout.log'));
+    expect(stdout?.querySelector('pre')?.textContent?.trim()).toBe('line');
+    expect(toast.showToast).not.toHaveBeenCalled();
+    fixture.destroy();
   });
 });

@@ -424,16 +424,14 @@
             </div>
             <button
               class="btn btn-sm btn-soft btn-primary w-full mb-2"
-              [class.btn-disabled]="disableInteractions()"
+              [disabled]="disableInteractions()"
               (click)="loadCalibrationOpen.set(true)"
             >
               Load Calibration
             </button>
             <button
               class="btn btn-sm w-full btn-soft btn-primary"
-              [class.btn-disabled]="
-                !hasCameraCalibrationFiles() || disableInteractions()
-              "
+              [disabled]="!hasCameraCalibrationFiles() || disableInteractions()"
               (click)="baDialog.open()"
             >
               <span class="material-icons">model_training</span>
@@ -441,9 +439,7 @@
             </button>
             <button
               class="btn btn-sm btn-soft btn-primary w-full mt-2"
-              [class.btn-disabled]="
-                !hasCameraCalibrationFiles() || disableInteractions()
-              "
+              [disabled]="!hasCameraCalibrationFiles() || disableInteractions()"
               (click)="handleMVAutoLabelClick(lbfl, frame2)"
             >
               ✨ Project keypoints to all views

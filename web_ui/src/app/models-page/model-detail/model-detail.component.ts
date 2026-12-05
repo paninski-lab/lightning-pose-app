@@ -17,6 +17,9 @@ import { ModelTypeLabelPipe, PathPipe, YamlPipe } from '../../utils/pipes';
 import { PathDisplayComponent } from '../../components/path-display/path-display.component';
 import { TerminalCommandComponent } from '../../components/terminal-command/terminal-command.component';
 
+/** A log request still unanswered after this long is dropped and asked for again. */
+const LOG_FETCH_TIMEOUT_MS = 30_000;
+
 @Component({
   selector: 'app-model-detail',
   imports: [
@@ -70,6 +73,9 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
   private currentController: AbortController | null = null;
   private toast = inject(ToastService);
   private pollInterval?: number;
+  // Log files with a request still waiting for the server. A poll skips them,
+  // so a slow answer is not asked for (and appended) twice.
+  private logsInFlight = new Set<string>();
 
   ngOnChanges(changes: SimpleChanges) {
     // Return early if model_relative_path hasn't changed (stable identifier)
@@ -144,6 +150,7 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
       clearInterval(this.pollInterval);
       this.pollInterval = undefined;
     }
+    this.logsInFlight = new Set();
   }
 
   private logPollIter(options?: { initial: boolean }) {
@@ -195,9 +202,16 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
   }) {
     // If controller is gone, don't fetch
     if (!this.currentController) return;
+    if (this.logsInFlight.has(logEntry.filename)) return;
+    const inFlight = this.logsInFlight;
+    inFlight.add(logEntry.filename);
 
     fetch(logEntry.logUrl, {
-      signal: this.currentController.signal,
+      // The timeout frees a hung request, so the next poll asks again.
+      signal: AbortSignal.any([
+        this.currentController.signal,
+        AbortSignal.timeout(LOG_FETCH_TIMEOUT_MS),
+      ]),
       headers: {
         Range: `bytes=${logEntry.nextOffset}-`,
       },
@@ -250,6 +264,8 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
       .catch((error: any) => {
         if (error === '_skipPromiseChainSentinelValue') return;
         if (error.name === 'AbortError') return;
+        // A timed-out request is asked for again on the next poll.
+        if (error.name === 'TimeoutError') return;
 
         // Only show toast if we haven't loaded content yet, or on explicit failure during polling
         // But requirement was "tell which log failed in the toast"
@@ -258,6 +274,7 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
           variant: 'error',
         });
         console.error(`Error fetching ${logEntry.filename}:`, error);
-      });
+      })
+      .finally(() => inFlight.delete(logEntry.filename));
   }
 }
