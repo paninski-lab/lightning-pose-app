@@ -32,6 +32,8 @@ import LabelFileFetcherService from './label-file-fetcher.service';
 import { mvf, MVFrame } from './frame.model';
 import { ExtractFramesDialogComponent } from './extract-frames-dialog/extract-frames-dialog.component';
 import { ToastService } from '../toast.service';
+import { RpcService } from '../rpc.service';
+import { rpcErrorMessage } from '../file-manager/file-listing';
 import { LabelFilePickerComponent } from '../label-file-picker/label-file-picker.component';
 import _ from 'lodash';
 import { SplitAreaComponent, SplitComponent } from 'angular-split';
@@ -86,6 +88,7 @@ export class LabelerPageComponent implements OnInit, OnChanges {
   private labelFileFetcher = inject(LabelFileFetcherService);
   private router = inject(Router);
   private toastService = inject(ToastService);
+  private rpc = inject(RpcService);
   private notificationDisplayTimeMs = 1500; // Config variable for notification display time
 
   // Store loaded data for the selected label file
@@ -112,6 +115,8 @@ export class LabelerPageComponent implements OnInit, OnChanges {
   protected isRefreshing = signal(false);
   /** A save is being written; Refresh waits for it so it reloads what was saved. */
   protected isSaving = signal(false);
+  /** The label file is being sorted on disk. */
+  protected isSorting = signal(false);
   /** Asks before Refresh discards unsaved keypoint edits. */
   protected refreshConfirmOpen = signal(false);
   /** Bumped by Refresh so images load again instead of from the browser cache. */
@@ -442,6 +447,42 @@ export class LabelerPageComponent implements OnInit, OnChanges {
       });
     } finally {
       this.isRefreshing.set(false);
+    }
+  }
+
+  /**
+   * Sorts the open label file's rows (every view's file) by video, then frame,
+   * on disk, then reloads the list. Refuses while a frame has unsaved edits.
+   */
+  protected async handleSortClick() {
+    const labelFile = this.loadedLabelFile();
+    if (!labelFile || this.isSorting() || this.isSaving()) return;
+    const frames = this.labelFileData() ?? [];
+    if (frames.some((frame) => mvf(frame).hasRevertibleEdits)) {
+      this.toastService.showToast({
+        content: 'Save or discard your keypoint changes before sorting.',
+        variant: 'error',
+      });
+      return;
+    }
+    this.isSorting.set(true);
+    try {
+      const result = (await this.rpc.call('sortLabelFile', {
+        projectKey: this.projectKey,
+        path: labelFile.views[0].csvPath,
+      })) as { changed: boolean; message: string };
+      this.toastService.showToast({
+        content: result.message,
+        variant: result.changed ? 'success' : 'info',
+      });
+      if (result.changed) await this.refresh();
+    } catch (err) {
+      this.toastService.showToast({
+        content: rpcErrorMessage(err, 'Sort failed'),
+        variant: 'error',
+      });
+    } finally {
+      this.isSorting.set(false);
     }
   }
 

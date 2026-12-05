@@ -11,6 +11,7 @@ import { LoadingBarComponent } from '../loading-bar/loading-bar.component';
 import { ProjectInfoService } from '../project-info.service';
 import { SessionService } from '../session.service';
 import { ToastService } from '../toast.service';
+import { RpcService } from '../rpc.service';
 import LabelFileFetcherService from './label-file-fetcher.service';
 import { MVLabelFile } from '../label-file.model';
 import { MVFrame } from './frame.model';
@@ -420,6 +421,7 @@ describe('LabelerPageComponent — Refresh', () => {
   let loadLabelFiles: jasmine.Spy;
   let loadLabelFileData: jasmine.Spy;
   let showToast: jasmine.Spy;
+  let rpcCall: jasmine.Spy;
 
   const labelFile: MVLabelFile = {
     key: 'CollectedData',
@@ -447,6 +449,9 @@ describe('LabelerPageComponent — Refresh', () => {
       .createSpy('loadLabelFileData')
       .and.callFake(() => Promise.resolve([makeFrame('img001')]));
     showToast = jasmine.createSpy('showToast');
+    rpcCall = jasmine
+      .createSpy('call')
+      .and.resolveTo({ changed: true, paths: [], message: 'Sorted.' });
 
     TestBed.overrideComponent(LabelerPageComponent, {
       remove: {
@@ -494,6 +499,7 @@ describe('LabelerPageComponent — Refresh', () => {
         },
         { provide: ToastService, useValue: { showToast } },
         { provide: LabelFileFetcherService, useValue: { loadLabelFileData } },
+        { provide: RpcService, useValue: { call: rpcCall } },
       ],
     }).compileComponents();
 
@@ -656,5 +662,37 @@ describe('LabelerPageComponent — Refresh', () => {
     expect(showToast).toHaveBeenCalledWith(
       jasmine.objectContaining({ variant: 'warning' }),
     );
+  });
+
+  it('Sort rewrites the label file by video and frame, then lists it in its new order', async () => {
+    loadLabelFileData.and.callFake(() =>
+      Promise.resolve([makeFrame('img002'), makeFrame('img001')]),
+    );
+    await click('Refresh label data and images');
+    loadLabelFileData.and.callFake(() =>
+      Promise.resolve([makeFrame('img001'), makeFrame('img002')]),
+    );
+
+    await click('Sort label file by video and frame');
+
+    expect(rpcCall).toHaveBeenCalledOnceWith('sortLabelFile', {
+      projectKey: 'proj',
+      path: 'CollectedData_camA.csv',
+    });
+    const text = frameListText();
+    expect(text.indexOf('img001')).toBeLessThan(text.indexOf('img002'));
+    expect(openFrame().key).toBe('img001');
+  });
+
+  it('refuses to sort while a frame has unsaved keypoint edits', async () => {
+    openFrame().views[0].keypoints = [{ keypointName: 'nose', x: 9, y: 9 }];
+
+    await click('Sort label file by video and frame');
+
+    expect(rpcCall).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(
+      jasmine.objectContaining({ variant: 'error' }),
+    );
+    expect(openFrame().views[0].keypoints[0].x).toBe(9);
   });
 });
