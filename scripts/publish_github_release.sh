@@ -110,7 +110,7 @@ heading = re.compile(
 if not heading.search(changelog):
     sys.exit(
         f"ERROR: CHANGELOG.md has no heading '### [{version}] — YYYY-MM-DD'. "
-        "Rename the .dev0 heading in the release PR first."
+        "Rename the .devN heading in the release PR first."
     )
 if not notes_path.is_file() or not notes_path.read_text().strip():
     sys.exit(

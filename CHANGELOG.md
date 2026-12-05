@@ -2,7 +2,7 @@
 
 All notable changes to Lightning Pose App are documented here. Version format is `X.Y.Z.W`: `X.Y.Z` is the lightning-pose version this app release is built for; `W` is this app's increment for that LP version, starting at `0`.
 
-GitHub Releases use the matching `### [X.Y.Z.W]` section from this file. A `### [X.Y.Z.W.dev0]` heading is work that is not released yet. The release that publishes it renames that heading to `### [X.Y.Z.W] — YYYY-MM-DD`.
+This file is the full record. A GitHub Release's description is the shorter summary in `docs/releases/X.Y.Z.W.md`, which links to the matching `### [X.Y.Z.W]` section here. A `### [X.Y.Z.W.devN]` heading is work that is not released yet. The release that publishes it renames that heading to `### [X.Y.Z.W] — YYYY-MM-DD`.
 
 ## 📝 Release Notes
 
