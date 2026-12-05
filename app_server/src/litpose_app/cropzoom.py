@@ -88,7 +88,13 @@ def cropzoom_models(model_base: Path) -> Iterator[tuple[Path, CropZoomConfig]]:
         try:
             cz = read_cropzoom(d)
         except Exception as e:
-            logger.warning("Model %s skipped: its %s could not be read: %s", d.name, CROPZOOM_FILE, e)
+            logger.warning(
+                "Model %s skipped: its %s could not be read (%s), so its detector can't be "
+                "protected from rename.",
+                d.name,
+                CROPZOOM_FILE,
+                e,
+            )
             continue
         if cz is not None:
             yield d, cz

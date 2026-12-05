@@ -94,7 +94,10 @@ def run(model_dir: Path, det_dir: Path) -> int:
         "--overwrite", "--skip_viz",
     ]
     if (ret := _run(predict, model_dir)) != 0:
-        return _fail(model_dir, f"Crop and zoom: litpose predict on detector '{cz.detector}' exited {ret}.")
+        message = f"Crop and zoom: litpose predict on detector '{cz.detector}' exited {ret}."
+        if ret == 2:  # argparse usage error: LP before 2.5.0 has no --output-dir
+            message += " Crop and zoom needs Lightning Pose 2.5.0 or later."
+        return _fail(model_dir, message)
     try:
         write_boxes(preds_dir, snapshot, data_dir, cz)
     except Exception as e:

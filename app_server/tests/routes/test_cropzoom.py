@@ -118,6 +118,7 @@ def test_unreadable_cropzoom_yaml_does_not_block_create(client, data_dir, caplog
     _broken(data_dir)
     assert _create(client, data_dir, CZ).status_code == 200
     assert "broken" in caplog.text
+    assert "can't be protected from rename" in caplog.text
 
 
 @pytest.mark.parametrize("name, code", [("plain", 200), ("broken", 409)])

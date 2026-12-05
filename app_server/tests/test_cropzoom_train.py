@@ -199,3 +199,14 @@ def test_chain_failure_fails_the_model(tmp_path, monkeypatch):
     assert _status(pose)["status"] == "FAILED"
     assert "litpose predict" in _status(pose)["error"]
 
+
+
+def test_predict_usage_error_says_lp_2_5_is_needed(tmp_path, monkeypatch):
+    """LP 2.4.4 has no ``predict --output-dir``: argparse exits 2. Other failures don't say so."""
+    *_, pose, _, _ = _chain(tmp_path, monkeypatch, predict_exit=2)
+    assert "Lightning Pose 2.5.0" in _status(pose)["error"]
+
+
+def test_other_predict_failures_do_not_blame_the_lp_version(tmp_path, monkeypatch):
+    *_, pose, _, _ = _chain(tmp_path, monkeypatch, predict_exit=1)
+    assert "2.5.0" not in _status(pose)["error"]
