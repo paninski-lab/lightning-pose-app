@@ -23,7 +23,7 @@ from litpose_app import deps
 from litpose_app.deps import ProjectInfoGetter
 from litpose_app.project_cache import drop_file_check, relative_data_path
 from litpose_app.routes.rename_project_files import _read_exact, _split_first_field
-from litpose_app.routes.validate_files import _under
+from litpose_app.routes.validate_files import _label_header_messages, _under
 from litpose_app.session_view import split_session_view
 from litpose_app.utils.file_transaction import replace_files
 from litpose_app.utils.fix_empty_first_row import fix_empty_first_row
@@ -126,8 +126,21 @@ class _Table(BaseModel):
 
 
 def _read_rows(csv: Path, view: str | None) -> _Table:
-    """Split ``csv`` into header and row lines, checked against how pandas reads it."""
-    text = _read_exact(csv)
+    """Split ``csv`` into header and row lines, checked against how pandas reads it.
+
+    Refuses a file that isn't a label CSV (three header rows with x and y), such
+    as a bbox file, whose rows pandas would otherwise read as header rows.
+    """
+    try:
+        text = _read_exact(csv)
+    except UnicodeDecodeError as err:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{csv.name} can't be read as a label file: it is not UTF-8 text.",
+        ) from err
+    issue, _warning = _label_header_messages(csv)
+    if issue:
+        raise HTTPException(status_code=400, detail=f"{csv.name}: {issue}")
     lines = text.splitlines(keepends=True)
     header, rows = lines[:HEADER_ROWS], lines[HEADER_ROWS:]
     last_newline = not rows or rows[-1].endswith(("\n", "\r"))

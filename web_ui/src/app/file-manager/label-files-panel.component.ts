@@ -87,7 +87,9 @@ import {
               changed, and the previous file is kept next to it as
               <code>.bak</code>. Files such as
               <code>CollectedData_new.csv</code>
-              are sorted only when you select them.
+              are sorted only when you select them. Files that list frames in
+              the label file's order, such as a bbox or camera-params CSV, are
+              not sorted with it and must be put in the same order.
             </li>
           </ul>
         </div>
@@ -337,13 +339,7 @@ export class LabelFilesPanelComponent implements OnInit {
     const dataDir = context?.projectInfo?.data_dir;
     const key = context?.key;
     const nextName = this.renameValue().trim();
-    if (
-      !row ||
-      !dataDir ||
-      !key ||
-      this.renameProblem() ||
-      this.renameUnchanged()
-    ) {
+    if (!row || !dataDir || !key || this.renameProblem() || this.renameUnchanged()) {
       return;
     }
     try {
@@ -353,10 +349,7 @@ export class LabelFilesPanelComponent implements OnInit {
         newFilename: nextName,
       });
       this.renameOpen.set(false);
-      this.toast.showToast({
-        content: 'Renamed label file',
-        variant: 'success',
-      });
+      this.toast.showToast({ content: 'Renamed label file', variant: 'success' });
       const parent = row.path.includes('/')
         ? row.path.slice(0, row.path.lastIndexOf('/') + 1)
         : '';

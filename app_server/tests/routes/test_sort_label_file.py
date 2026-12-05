@@ -127,3 +127,32 @@ def test_refuses_when_a_bboxes_file_is_paired(client: TestClient, register_proje
     assert response.status_code == 400
     assert "bboxes.csv" in response.json()["detail"]
     assert csv_path.read_text() == original
+
+
+def test_refuses_a_csv_that_is_not_a_label_file(client: TestClient, register_project):
+    """A one-header CSV such as a bbox file would read as data rows; it is refused untouched."""
+    data_dir = register_project("demo", views=[], keypoints=["nose"])
+    bbox = data_dir / "bbox.csv"
+    original = b",x,y,h,w\na/img2.png,1,1,1,1\na/img1.png,2,2,2,2\nb/img3.png,3,3,3,3\na/img0.png,4,4,4,4\n"
+    bbox.write_bytes(original)
+
+    response = _sort(client, bbox)
+
+    assert response.status_code == 400
+    assert "Not a label CSV" in response.json()["detail"]
+    assert bbox.read_bytes() == original
+
+
+def test_refuses_a_file_that_is_not_utf8(client: TestClient, register_project):
+    data_dir = register_project("demo", views=[], keypoints=["nose"])
+    csv_path = data_dir / "CollectedData.csv"
+    original = (_HEADER + "labeled-data/caf\xe9/img2.png,2,2\nlabeled-data/a/img1.png,1,1\n").encode(
+        "latin-1"
+    )
+    csv_path.write_bytes(original)
+
+    response = _sort(client, csv_path)
+
+    assert response.status_code == 400
+    assert "can't be read as a label file" in response.json()["detail"]
+    assert csv_path.read_bytes() == original
