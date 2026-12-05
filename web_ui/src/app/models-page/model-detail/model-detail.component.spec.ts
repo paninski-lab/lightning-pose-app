@@ -264,3 +264,62 @@ describe('ModelDetailComponent — hung log request', () => {
     fixture.destroy();
   });
 });
+
+describe('ModelDetailComponent — browser without AbortSignal.any', () => {
+  const saved = {
+    any: Object.getOwnPropertyDescriptor(AbortSignal, 'any'),
+    timeout: Object.getOwnPropertyDescriptor(AbortSignal, 'timeout'),
+  };
+  afterEach(() => {
+    jasmine.clock().uninstall();
+    Object.defineProperty(AbortSignal, 'any', saved.any!);
+    Object.defineProperty(AbortSignal, 'timeout', saved.timeout!);
+  });
+
+  it('still loads the logs (Chrome < 116, Safari < 17.4)', async () => {
+    for (const name of ['any', 'timeout']) {
+      Object.defineProperty(AbortSignal, name, {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+    }
+    jasmine.clock().install();
+    spyOn(window, 'fetch').and.callFake(() =>
+      Promise.resolve(
+        new Response('line\n', {
+          status: 206,
+          headers: { 'Content-Range': 'bytes 0-4/5' },
+        }),
+      ),
+    );
+    await TestBed.configureTestingModule({
+      imports: [ModelDetailComponent],
+      providers: [
+        {
+          provide: ProjectInfoService,
+          useValue: { projectInfo: { model_dir: '/m' } },
+        },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(ModelDetailComponent);
+    fixture.componentRef.setInput('selectedModel', {
+      model_relative_path: 'pose',
+      model_kind: 'normal',
+      config: { model: { model_type: 'heatmap', losses_to_use: [] } },
+    });
+    fixture.detectChanges();
+    fixture.componentInstance.activeTab.set('logs');
+
+    jasmine.clock().tick(1600);
+    jasmine.clock().uninstall();
+    await new Promise((r) => setTimeout(r, 50));
+    fixture.detectChanges();
+
+    const stdout = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('.collapse'),
+    ).find((el) => el.textContent?.includes('train_stdout.log'));
+    expect(stdout?.querySelector('pre')?.textContent?.trim()).toBe('line');
+    fixture.destroy();
+  });
+});

@@ -185,9 +185,12 @@ def _check_cropzoom(project: Project, cz: CropZoomConfig, config: dict) -> None:
         problem = "A crop-and-zoom pose model must be supervised (no context, no unsupervised losses)."
     if problem:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
-    for other in model_base.iterdir():
-        theirs = cropzoom.read_cropzoom(other) if other.is_dir() else None
-        if theirs and theirs.detector == cz.detector and not theirs.same_box(cz):
+    for other, theirs in cropzoom.cropzoom_models(model_base):
+        if (
+            theirs.detector == cz.detector
+            and cropzoom.read_status(other) not in ("FAILED", "CANCELED")  # holds no box
+            and not theirs.same_box(cz)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Detector '{cz.detector}' already makes crops for '{other.name}'; "
@@ -440,14 +443,17 @@ def rename_model(
     assert os.path.normpath(model_dir).startswith(
         os.path.normpath(project.paths.model_dir)
     )
-    for other in Path(project.paths.model_dir).iterdir():
-        cz = cropzoom.read_cropzoom(other) if other.is_dir() else None
-        if cz and (other == model_dir or cz.detector == request.modelRelativePath):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Crop-and-zoom models and their detectors can't be renamed: "
-                "LP keeps their paths. Create a new model instead.",
-            )
+    # A crop-and-zoom model, even one whose cropzoom.yaml can't be read, or a detector of one.
+    is_cropzoom = (Path(model_dir) / cropzoom.CROPZOOM_FILE).is_file()
+    if is_cropzoom or any(
+        cz.detector == request.modelRelativePath
+        for _, cz in cropzoom.cropzoom_models(Path(project.paths.model_dir))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Crop-and-zoom models and their detectors can't be renamed: "
+            "LP keeps their paths. Create a new model instead.",
+        )
     shutil.move(model_dir, project.paths.model_dir / request.newModelName)
 
 

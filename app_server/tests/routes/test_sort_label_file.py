@@ -80,7 +80,7 @@ def test_multiview_refuses_when_views_hold_different_frames(
     response = _sort(client, top)
 
     assert response.status_code == 400
-    assert "same frames" in response.json()["detail"]
+    assert "don't match" in response.json()["detail"]
     assert (top.read_text(), bot.read_text()) == before
 
 

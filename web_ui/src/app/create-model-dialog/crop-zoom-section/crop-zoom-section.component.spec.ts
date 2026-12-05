@@ -120,4 +120,39 @@ describe('CropZoomSectionComponent', () => {
       ...POSE.cropzoom_config!,
     });
   });
+
+  for (const status of ['FAILED', 'CANCELED']) {
+    it(`leaves the box free when the pose model on the detector is ${status}`, async () => {
+      const { fixture } = await setup([
+        entry('det', 'COMPLETED'),
+        entry('pose1', status, { cropzoom_config: POSE.cropzoom_config }),
+      ]);
+      await choose(fixture, 'det');
+      expect(
+        el(fixture, '[aria-label="Crop size in pixels"]').disabled,
+      ).toBeFalse();
+      expect(el(fixture, 'input[type="checkbox"]').disabled).toBeFalse();
+      expect(el(fixture, '[role="status"]')).toBeNull();
+    });
+  }
+
+  it('accepts one anchor keypoint for a fixed size, and needs two for a ratio', async () => {
+    const { fixture } = await setup([entry('det', 'COMPLETED')]);
+    await choose(fixture, 'det');
+    const boxes = [
+      ...fixture.nativeElement.querySelectorAll('input[type="checkbox"]'),
+    ] as HTMLInputElement[];
+    for (const box of boxes.slice(1)) box.click(); // keep only "nose"
+    await fixture.whenStable();
+    expect(fixture.componentInstance.config()?.anchor_keypoints).toEqual([
+      'nose',
+    ]);
+    expect(fixture.componentInstance.invalidReason()).toBe('');
+
+    const mode = el(fixture, '#cz-box-mode') as HTMLSelectElement;
+    mode.value = 'ratio';
+    mode.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    expect(fixture.componentInstance.invalidReason()).not.toBe('');
+  });
 });

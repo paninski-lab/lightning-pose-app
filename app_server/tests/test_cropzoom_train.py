@@ -58,29 +58,48 @@ def test_scheduler_launches_the_chain(tmp_path, monkeypatch):
     assert _status(pose) == {"status": "PREPARING_CROPS", "pid": 4242, "progress": None, "error": None}
 
 
-def _chain(tmp_path: Path, monkeypatch, predict_exit: int = 0, first_row=(100, 100, 120, 100, 110, 140)):
-    """Run the chain with LP faked: predict writes predictions, LP's box stage is stubbed."""
+def _chain(tmp_path: Path, monkeypatch, predict_exit: int = 0, first_row=(100, 100, 120, 100, 110, 140),
+           during_predict=None, before_run=None):
+    """Run the chain with LP faked: predict writes predictions where LP would (honouring
+    ``--output-dir``), crop writes a cropped CSV from the rows it is given, LP's box stage is
+    stubbed. ``during_predict`` runs while predict is "running" (a Labeler save, for example);
+    ``before_run(det)`` runs once the models exist."""
     _labels(tmp_path, {
         "labeled-data/a.png": list(first_row),
         "labeled-data/b.png": [300, 300, 320, 300, 310, 390],  # tail outside a 128 box
     })
     det = model(tmp_path, "det")
     pose = model(tmp_path, "pose", status="PREPARING_CROPS", cropzoom={**CZ, "crop_size": 128})
-    preds_dir = det / "image_preds" / "CollectedData.csv"
+    if before_run:
+        before_run(det)
     calls: list[list[str]] = []
+
+    def arg(cmd, flag):
+        return Path(cmd[cmd.index(flag) + 1]) if flag in cmd else None
 
     def call(cmd, **kw):
         calls.append(cmd)
+        csv = Path(cmd[3])
         if cmd[1] == "predict":
-            preds_dir.mkdir(parents=True)
-            text = (tmp_path / "CollectedData.csv").read_text().splitlines()
+            out = arg(cmd, "--output-dir") or det
+            preds_dir = out / "image_preds" / csv.name
+            preds_dir.mkdir(parents=True, exist_ok=True)
+            text = csv.read_text().splitlines()
             text[0] += ",me" * 3
             text[1] += ",nose,ear,tail"
             text[2] += ",likelihood" * 3
             # LP's predictions put likelihood after each x, y; order doesn't matter to the chain.
             rows = [r + ",0.9,0.2,0.9" for r in text[3:]]
             (preds_dir / "predictions.csv").write_text("\n".join(text[:3] + rows) + "\n")
+            if during_predict:
+                during_predict()
             return predict_exit
+        if cmd[1] == "crop":
+            bbox_dir = arg(cmd, "--bbox_dir") or det / "image_preds" / csv.name
+            assert (bbox_dir / "bbox.csv").exists()
+            out = det / "image_preds" / csv.name
+            out.mkdir(parents=True, exist_ok=True)
+            (out / f"cropped_{csv.name}").write_text(csv.read_text())
         return 0
 
     stage_args = {}
@@ -97,11 +116,12 @@ def _chain(tmp_path: Path, monkeypatch, predict_exit: int = 0, first_row=(100, 1
 
 def test_chain_predicts_boxes_crops_then_trains(tmp_path, monkeypatch, capsys):
     ret, calls, pose, det, stage = _chain(tmp_path, monkeypatch)
-    csv = str(tmp_path / "CollectedData.csv")
+    work = pose / "detector_preds"
+    snapshot = work / "CollectedData.csv"
     assert ret == 0
     assert calls == [
-        ["litpose", "predict", str(det), csv, "--overwrite", "--skip_viz"],
-        ["litpose", "crop", str(det), csv],
+        ["litpose", "predict", str(det), str(snapshot), "--output-dir", str(work), "--overwrite", "--skip_viz"],
+        ["litpose", "crop", str(det), str(snapshot), "--bbox_dir", str(work / "image_preds" / "CollectedData.csv")],
         [
             "litpose", "train", str(pose / "config.yaml"), "--output_dir", str(pose),
             "--detector_model", str(det), "--overrides", "eval.predict_vids_after_training=false",
@@ -112,11 +132,44 @@ def test_chain_predicts_boxes_crops_then_trains(tmp_path, monkeypatch, capsys):
     assert stage["confidence"] == [0.9, 0.2, 0.9]
     assert stage["hw"] == (400, 600)
     assert stage["cz"].detector_confidence_thresh == 0.5
-    bbox = (det / "image_preds" / "CollectedData.csv" / "bbox.csv").read_text().splitlines()
+    bbox = (work / "image_preds" / "CollectedData.csv" / "bbox.csv").read_text().splitlines()
     assert bbox == [",x,y,h,w", "labeled-data/a.png,46,56,128,128", "labeled-data/b.png,246,256,128,128"]
     out = capsys.readouterr().out
     assert "tail: 50.0% of labels inside the training crops" in out
     assert "nose: 100.0%" in out
+
+
+def test_frame_labeled_during_the_chain_does_not_reach_the_crops(tmp_path, monkeypatch):
+    """The chain reads the label file once: a row saved while the detector predicts would
+    have no box and train with NaN labels."""
+    live = tmp_path / "CollectedData.csv"
+
+    def label_a_new_frame():
+        live.write_text(live.read_text() + "labeled-data/c.png,1,1,2,2,3,3\n")
+
+    ret, calls, pose, det, _ = _chain(tmp_path, monkeypatch, during_predict=label_a_new_frame)
+    assert ret == 0
+    cropped = (det / "image_preds" / "CollectedData.csv" / "cropped_CollectedData.csv").read_text()
+    assert "labeled-data/b.png" in cropped
+    assert "labeled-data/c.png" not in cropped
+    assert "labeled-data/c.png" in live.read_text()  # the live file is left alone
+
+
+def test_chain_leaves_the_detectors_own_predictions_alone(tmp_path, monkeypatch):
+    """LP wrote the detector's image_preds/<csv>/predictions.csv (with its train/val/test split)
+    after training; the chain predicts into the pose model's folder instead."""
+    det_preds = tmp_path / "models" / "det" / "image_preds" / "CollectedData.csv"
+
+    def lp_evaluated(det):
+        det_preds.mkdir(parents=True)
+        (det_preds / "predictions.csv").write_text("LP's evaluation\n")
+        (det_preds / "predictions_pixel_error.csv").write_text("LP's metrics\n")
+
+    ret, *_ = _chain(tmp_path, monkeypatch, before_run=lp_evaluated)
+    assert ret == 0
+    assert (det_preds / "predictions.csv").read_text() == "LP's evaluation\n"
+    assert (det_preds / "predictions_pixel_error.csv").read_text() == "LP's metrics\n"
+    assert not (det_preds / "bbox.csv").exists()
 
 
 def test_chain_keeps_an_unlabeled_first_frame(tmp_path, monkeypatch):
@@ -146,3 +199,14 @@ def test_chain_failure_fails_the_model(tmp_path, monkeypatch):
     assert _status(pose)["status"] == "FAILED"
     assert "litpose predict" in _status(pose)["error"]
 
+
+
+def test_predict_usage_error_says_lp_2_5_is_needed(tmp_path, monkeypatch):
+    """LP 2.4.4 has no ``predict --output-dir``: argparse exits 2. Other failures don't say so."""
+    *_, pose, _, _ = _chain(tmp_path, monkeypatch, predict_exit=2)
+    assert "Lightning Pose 2.5.0" in _status(pose)["error"]
+
+
+def test_other_predict_failures_do_not_blame_the_lp_version(tmp_path, monkeypatch):
+    *_, pose, _, _ = _chain(tmp_path, monkeypatch, predict_exit=1)
+    assert "2.5.0" not in _status(pose)["error"]

@@ -87,9 +87,12 @@ import {
               changed, and the previous file is kept next to it as
               <code>.bak</code>. Files such as
               <code>CollectedData_new.csv</code>
-              are sorted only when you select them. Files that list frames in
-              the label file's order, such as a bbox or camera-params CSV, are
-              not sorted with it and must be put in the same order.
+              are sorted only when you select them. A
+              <code>bboxes…csv</code> paired by name with a
+              <code>CollectedData…csv</code> blocks the sort. Other files that
+              list frames in the label file's order (a bbox file with another
+              name, a camera-params CSV) are not checked or sorted; Lightning
+              Pose stops with an error if their order no longer matches.
             </li>
           </ul>
         </div>

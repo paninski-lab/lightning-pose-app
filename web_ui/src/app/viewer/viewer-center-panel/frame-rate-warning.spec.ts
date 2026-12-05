@@ -23,4 +23,16 @@ describe('frameRateMismatchWarning', () => {
     ).toBeNull();
     expect(frameRateMismatchWarning(new Map([['top', 30]]))).toBeNull();
   });
+
+  it('is null for the same rate muxed with a different time base', () => {
+    // ffprobe's avg_frame_rate of a 29.97 fps MP4 with a millisecond time base.
+    expect(
+      frameRateMismatchWarning(
+        new Map([
+          ['top', 30000 / 1001],
+          ['side', 1798000 / 59993],
+        ]),
+      ),
+    ).toBeNull();
+  });
 });

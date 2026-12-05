@@ -101,6 +101,39 @@ def test_one_box_setting_per_detector(client, data_dir):
     assert _create(client, data_dir, CZ).status_code == 200
 
 
+@pytest.mark.parametrize("status", ["FAILED", "CANCELED"])
+def test_failed_pose_model_does_not_hold_the_box(client, data_dir, status):
+    model(data_dir, "det")
+    model(data_dir, "pose1", status=status, cropzoom=CZ)
+    assert _create(client, data_dir, {**CZ, "crop_size": 320}).status_code == 200
+
+
+def _broken(data_dir: Path) -> None:
+    model(data_dir, "broken", cropzoom=CZ)
+    (data_dir / "models" / "broken" / "cropzoom.yaml").write_text("detector: [unclosed\n")
+
+
+def test_unreadable_cropzoom_yaml_does_not_block_create(client, data_dir, caplog):
+    model(data_dir, "det")
+    _broken(data_dir)
+    assert _create(client, data_dir, CZ).status_code == 200
+    assert "broken" in caplog.text
+    assert "can't be protected from rename" in caplog.text
+
+
+@pytest.mark.parametrize("name, code", [("plain", 200), ("broken", 409)])
+def test_unreadable_cropzoom_yaml_does_not_block_rename(client, data_dir, caplog, name, code):
+    """Other models rename; the broken one is still a crop-and-zoom model and stays put."""
+    model(data_dir, "plain")
+    _broken(data_dir)
+    resp = client.post(
+        "/app/v0/rpc/renameModel",
+        json={"projectKey": "p", "modelRelativePath": name, "newModelName": "x"},
+    )
+    assert resp.status_code == code
+    assert (data_dir / "models" / ("x" if code == 200 else name)).is_dir()
+
+
 def test_list_models_includes_cropzoom(client, data_dir):
     model(data_dir, "det")
     model(data_dir, "pose", cropzoom=CZ)

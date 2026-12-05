@@ -11,8 +11,10 @@ LP writes the crops into the detector's folder, so one detector has one box sett
 from __future__ import annotations
 
 import json
+import logging
 import os
 import warnings
+from collections.abc import Iterator
 from pathlib import Path
 
 import cv2
@@ -22,6 +24,8 @@ import yaml
 from pydantic import BaseModel, model_validator
 
 from litpose_app.utils.fix_empty_first_row import fix_empty_first_row
+
+logger = logging.getLogger(__name__)
 
 CROPZOOM_FILE = "cropzoom.yaml"
 DEFAULT_CONFIDENCE_THRESH = 0.5
@@ -73,6 +77,27 @@ def read_cropzoom(model_dir: Path) -> CropZoomConfig | None:
     if not path.is_file():
         return None
     return CropZoomConfig.model_validate(yaml.safe_load(path.read_text()) or {})
+
+
+def cropzoom_models(model_base: Path) -> Iterator[tuple[Path, CropZoomConfig]]:
+    """The crop-and-zoom models directly in ``model_base``. One whose ``cropzoom.yaml`` can't be
+    read is skipped with a warning, so it doesn't break requests about the others."""
+    for d in sorted(model_base.iterdir()):
+        if not d.is_dir():
+            continue
+        try:
+            cz = read_cropzoom(d)
+        except Exception as e:
+            logger.warning(
+                "Model %s skipped: its %s could not be read (%s), so its detector can't be "
+                "protected from rename.",
+                d.name,
+                CROPZOOM_FILE,
+                e,
+            )
+            continue
+        if cz is not None:
+            yield d, cz
 
 
 def write_cropzoom(model_dir: Path, cz: CropZoomConfig) -> None:
