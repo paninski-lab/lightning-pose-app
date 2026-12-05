@@ -877,6 +877,17 @@ describe('LabelerCenterPanelComponent multiview calibration buttons', () => {
     fixture.detectChanges();
     expect(session.mvAutoLabel).not.toHaveBeenCalled();
     expect(button('Load Calibration').disabled).toBeFalse();
+
+    // The disabled button can't be clicked, so reach the handler directly: it
+    // must not lock the frame when there is no session key.
+    const component = fixture.componentInstance;
+    component['handleMVAutoLabelClick'](
+      component.labelFile()!,
+      component.frame()!,
+    );
+    fixture.detectChanges();
+    expect(session.mvAutoLabel).not.toHaveBeenCalled();
+
     const nextFrame = jasmine.createSpy('nextFrame');
     fixture.componentInstance.nextFrame.subscribe(nextFrame);
     button('Next →').click();
