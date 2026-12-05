@@ -33,6 +33,20 @@ import { CropSizeSuggestion, SessionService } from '../../session.service';
 /** Below this share of a keypoint's labels inside the crop, the section warns. */
 const MIN_COVERAGE = 0.95;
 const BOX_CONTROLS = ['boxMode', 'cropSize', 'cropRatio', 'thresh'] as const;
+/** A failed or canceled pose model doesn't hold its detector's box (the server agrees). */
+const RELEASES_BOX = new Set(['FAILED', 'CANCELED']);
+
+/** The pose model whose box the detector's crops are made with, if any. */
+function boxHolder(
+  models: ModelListResponseEntry[],
+  detector: string,
+): ModelListResponseEntry | undefined {
+  return models.find(
+    (m) =>
+      m.cropzoom_config?.detector === detector &&
+      !RELEASES_BOX.has(m.status?.status ?? ''),
+  );
+}
 
 /** Create Model: train on crops around the animal, found by a detector model (single-view). */
 @Component({
@@ -73,10 +87,7 @@ export class CropZoomSectionComponent {
   );
   /** A pose model already on the chosen detector fixes the box (LP keeps one set of crops). */
   protected lockedBy = computed(
-    () =>
-      this.models().find(
-        (m) => m.cropzoom_config?.detector === this.values().detector,
-      ) ?? null,
+    () => boxHolder(this.models(), this.values().detector) ?? null,
   );
   protected sizeEdited = signal(false);
   protected suggestion = signal<CropSizeSuggestion | null>(null);
@@ -105,8 +116,9 @@ export class CropZoomSectionComponent {
     this.values();
     if (!this.config()) return '';
     if (this.form.invalid) return 'Check the crop and zoom settings.';
-    if (this.anchors().length === 1)
-      return 'Pick at least two anchor keypoints.';
+    // LP sizes a ratio box from the anchors' spread, which one point doesn't have.
+    if (this.values().boxMode === 'ratio' && this.anchors().length === 1)
+      return 'A ratio box needs at least two anchor keypoints.';
     return '';
   });
 
@@ -155,9 +167,7 @@ export class CropZoomSectionComponent {
 
   /** Fill in and lock the box a detector already has, or free it. */
   private onDetector(detector: string) {
-    const locked = this.models().find(
-      (m) => m.cropzoom_config?.detector === detector,
-    )?.cropzoom_config;
+    const locked = boxHolder(this.models(), detector)?.cropzoom_config;
     this.sizeEdited.set(false);
     this.suggestion.set(null);
     this.anchors.set(locked?.anchor_keypoints ?? []);
