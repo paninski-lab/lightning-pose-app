@@ -14,8 +14,9 @@ import sys
 
 # Batch size that last worked, per backbone and context flag. Tests point
 # LITPOSE_PREDICT_BATCH_SIZE_CACHE at their own file so real runs don't affect them.
-CACHE_FILE = os.environ.get(
-    "LITPOSE_PREDICT_BATCH_SIZE_CACHE", "/tmp/litpose_predict_batch_size_cache.json"
+CACHE_FILE = (
+    os.environ.get("LITPOSE_PREDICT_BATCH_SIZE_CACHE")
+    or "/tmp/litpose_predict_batch_size_cache.json"
 )
 
 def load_cache() -> dict:

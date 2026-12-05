@@ -25,12 +25,12 @@ Tests: `tests/routes/test_ffprobe.py` `test_fps_keeps_ntsc_rates_exact`, `test_e
 
 Tests: `video-player-state.spec.ts` "counts the frame on screen, not the nearest frame, while playing", "pausing in the second half of a frame keeps counter and picture together" (both fail on the old code), "pausing before the first animation frame keeps the frame playback reached", "a slider move that pauses playback goes to the slider frame", "play starts every video from the same mid-frame time" (fails on the old code); `video-player-controls.component.spec.ts` "goes to the frame that shows a typed time, and clamps", "committing the shown time stays on the same frame (30, 29.97, 59.94 fps)" (600 frames at each rate).
 
-* **Developers: the inference-wrapper tests run anywhere and in CI.** (#208, #229) `tests/test_predict_wrapper.py` no longer needs a conda env named `lp`, runs from any directory, and keeps its batch-size cache in its own temp folder (`LITPOSE_PREDICT_BATCH_SIZE_CACHE`), so a real inference run no longer changes its results. Users' cache stays at `/tmp/litpose_predict_batch_size_cache.json`.
-  Test: `test_predict_wrapper.py` `test_caching_logic` (writes and reads the cache at the configured path; failed before the change).
-
 * **Viewer: the frame-rate warning names each view's rate.** When the views of a session have different frame rates, the warning now lists them (for example "top 29.97 fps, side 30 fps"), so a 29.97 vs 30 mismatch, which the exact rates now catch, is easy to tell apart.
 
 Test: `frame-rate-warning.spec.ts` (names each view and its rate; no warning when the rates match or there is one view).
+
+* **Developers: the inference-wrapper tests run anywhere and in CI.** (#208, #229) `tests/test_predict_wrapper.py` no longer needs a conda env named `lp`, runs from any directory, and keeps its batch-size cache in its own temp folder (`LITPOSE_PREDICT_BATCH_SIZE_CACHE`), so a real inference run no longer changes its results. Users' cache stays at `/tmp/litpose_predict_batch_size_cache.json`.
+  Test: `test_predict_wrapper.py` `test_caching_logic` (writes and reads the cache at the configured path; failed before the change).
 
 ### [2.4.4.0] — 2026-11-03
 
