@@ -17,6 +17,9 @@ import { ModelTypeLabelPipe, PathPipe, YamlPipe } from '../../utils/pipes';
 import { PathDisplayComponent } from '../../components/path-display/path-display.component';
 import { TerminalCommandComponent } from '../../components/terminal-command/terminal-command.component';
 
+/** A log request still unanswered after this long is dropped and asked for again. */
+const LOG_FETCH_TIMEOUT_MS = 30_000;
+
 @Component({
   selector: 'app-model-detail',
   imports: [
@@ -204,7 +207,11 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
     inFlight.add(logEntry.filename);
 
     fetch(logEntry.logUrl, {
-      signal: this.currentController.signal,
+      // The timeout frees a hung request, so the next poll asks again.
+      signal: AbortSignal.any([
+        this.currentController.signal,
+        AbortSignal.timeout(LOG_FETCH_TIMEOUT_MS),
+      ]),
       headers: {
         Range: `bytes=${logEntry.nextOffset}-`,
       },
@@ -257,6 +264,8 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
       .catch((error: any) => {
         if (error === '_skipPromiseChainSentinelValue') return;
         if (error.name === 'AbortError') return;
+        // A timed-out request is asked for again on the next poll.
+        if (error.name === 'TimeoutError') return;
 
         // Only show toast if we haven't loaded content yet, or on explicit failure during polling
         // But requirement was "tell which log failed in the toast"
