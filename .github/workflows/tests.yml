@@ -29,7 +29,7 @@ jobs:
       - name: Run backend tests
         working-directory: app_server
         run: |
-          pytest --ignore=tests/test_predict_wrapper.py
+          pytest
 
   test-frontend:
     runs-on: ubuntu-latest

@@ -139,10 +139,8 @@ CI runs both on pull requests ([.github/workflows/lint.yml](.github/workflows/li
 
 ```bash
 cd app_server
-pytest --ignore=tests/test_predict_wrapper.py
+pytest
 ```
-
-`test_predict_wrapper.py` is excluded from CI (needs a GPU-oriented env). Skip it unless you know you have that setup.
 
 UI (needs Node 26 on `PATH`):
 
