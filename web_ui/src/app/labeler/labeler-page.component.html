@@ -61,6 +61,22 @@
               >
                 <span class="material-icons text-base!">refresh</span>
               </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-soft btn-square tooltip tooltip-bottom tooltip-end before:max-w-56"
+                data-tip="Sort the label file by video, then frame. Rewrites the file (every view's file); the previous order is kept as .bak"
+                aria-label="Sort label file by video and frame"
+                [disabled]="
+                  !loadedLabelFile() ||
+                  isSorting() ||
+                  isRefreshing() ||
+                  isLoading() ||
+                  isSaving()
+                "
+                (click)="handleSortClick()"
+              >
+                <span class="material-icons text-base!">sort</span>
+              </button>
             </div>
           </div>
           @if (isLoading()) {

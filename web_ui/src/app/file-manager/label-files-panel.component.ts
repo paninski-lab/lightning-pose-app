@@ -80,6 +80,17 @@ import {
               <strong>Rename Selected</strong> changes the name of the selected
               file in its current folder.
             </li>
+            <li>
+              <strong>Sort Selected</strong> rewrites the selected label file
+              with its rows ordered by video, then frame number. In a multiview
+              project every view's file gets the same order. Labels are not
+              changed, and the previous file is kept next to it as
+              <code>.bak</code>. Files such as
+              <code>CollectedData_new.csv</code>
+              are sorted only when you select them. Files that list frames in
+              the label file's order, such as a bbox or camera-params CSV, are
+              not sorted with it and must be put in the same order.
+            </li>
           </ul>
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -117,6 +128,16 @@ import {
               (click)="openRename()"
             >
               Rename Selected
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm btn-soft btn-primary"
+              [disabled]="
+                !selectedPath() || loading() || validating() || sorting()
+              "
+              (click)="sortSelected()"
+            >
+              Sort Selected
             </button>
           </div>
         </div>
@@ -179,6 +200,7 @@ export class LabelFilesPanelComponent implements OnInit {
   protected renameOpen = signal(false);
   protected renameValue = signal('');
   protected loadOpen = signal(false);
+  protected sorting = signal(false);
 
   protected selectedRow = computed(
     () => this.rows().find((row) => row.path === this.selectedPath()) ?? null,
@@ -274,6 +296,33 @@ export class LabelFilesPanelComponent implements OnInit {
       });
     } finally {
       this.validating.set(false);
+    }
+  }
+
+  /** Sorts the selected label file (every view's file) by video, then frame, on disk. */
+  protected async sortSelected() {
+    const row = this.selectedRow();
+    const context = this.projectInfo.projectContext();
+    const dataDir = context?.projectInfo?.data_dir;
+    const key = context?.key;
+    if (!row || !dataDir || !key || this.sorting()) return;
+    this.sorting.set(true);
+    try {
+      const result = (await this.rpc.call('sortLabelFile', {
+        projectKey: key,
+        path: joinPath(dataDir, row.path),
+      })) as { changed: boolean; message: string };
+      this.toast.showToast({
+        content: result.message,
+        variant: result.changed ? 'success' : 'info',
+      });
+    } catch (err) {
+      this.toast.showToast({
+        content: rpcErrorMessage(err, 'Sort failed'),
+        variant: 'error',
+      });
+    } finally {
+      this.sorting.set(false);
     }
   }
 

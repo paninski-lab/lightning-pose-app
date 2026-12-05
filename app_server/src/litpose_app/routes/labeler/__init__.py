@@ -33,6 +33,7 @@ from . import count_labeled_frames as _count_labeled_frames
 from . import find_label_files as _find_label_files
 from . import multiview_autolabel as _multiview_autolabel
 from . import save_mvframe as _save_mvframe
+from . import sort_label_file as _sort_label_file
 
 # Sub-route modules within the labeler package
 
@@ -45,3 +46,4 @@ router.include_router(_multiview_autolabel.router)
 router.include_router(_find_label_files.router)
 router.include_router(_bundle_adjust.router)
 router.include_router(_count_labeled_frames.router)
+router.include_router(_sort_label_file.router)
