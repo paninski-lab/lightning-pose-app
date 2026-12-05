@@ -367,6 +367,14 @@ class CreateModelDialogComponent {
     };
     this.setBaseConfigToDefault = setBaseConfigToDefault;
     void this.readBaseConfig();
+    // Choose the project's label file now, as the Data step's picker would, so
+    // the General step (crop size suggestion) works without opening Data first.
+    void this.sessionService.loadLabelFiles().then(() => {
+      const labelFile = this.dataForm.controls['labelFile'];
+      if (labelFile.value === null) {
+        labelFile.setValue(this.sessionService.getDefaultLabelFile());
+      }
+    });
     if (this.hflipUnavailableReason || this.isMultiviewProject()) {
       this.trainingForm.controls['hflip'].disable();
     }

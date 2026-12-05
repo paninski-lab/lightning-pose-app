@@ -47,7 +47,11 @@ function makeSessionServiceMock(defaultConfig: object = {}) {
     'recommendModelConfig',
     'listModels',
     'suggestCropSize',
+    'loadLabelFiles',
+    'getDefaultLabelFile',
   ]);
+  mock.loadLabelFiles.and.resolveTo();
+  mock.getDefaultLabelFile.and.returnValue(null);
   mock.listModels.and.resolveTo({ models: [] });
   mock.suggestCropSize.and.resolveTo({ suggested_crop_size: 96, coverage: {} });
   mock.getYamlFile.and.returnValue(Promise.resolve(null));
@@ -684,6 +688,41 @@ describe('CreateModelDialogComponent — crop and zoom', () => {
       jasmine.any(String),
       jasmine.objectContaining({ detector: 'det' }),
     );
+  });
+
+  it("suggests the crop size from the project's label file on the General step", async () => {
+    const session = makeSessionServiceMock();
+    session.getDefaultLabelFile.and.returnValue('CollectedData.csv');
+    session.listModels.and.resolveTo({
+      models: [
+        {
+          model_name: 'det',
+          model_relative_path: 'det',
+          model_kind: 'normal',
+          config: { data: { csv_file: 'CollectedData.csv' }, model: {} },
+          status: { status: 'COMPLETED' },
+        },
+      ],
+    });
+    const fixture = await createComponent([], session);
+    fixture.autoDetectChanges();
+    await fixture.whenStable();
+    // The Data step is never opened.
+    const select = fixture.nativeElement.querySelector(
+      'select[aria-label="Detector"]',
+    ) as HTMLSelectElement;
+    select.value = 'det';
+    select.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 350)); // the suggestion is debounced
+    await fixture.whenStable();
+
+    expect(session.suggestCropSize).toHaveBeenCalledWith(
+      jasmine.objectContaining({ csvFile: '/data/CollectedData.csv' }),
+    );
+    expect(
+      fixture.nativeElement.querySelector('[aria-label="Crop size in pixels"]')
+        .value,
+    ).toBe('96');
   });
 
   it('multiview: no crop and zoom', async () => {
