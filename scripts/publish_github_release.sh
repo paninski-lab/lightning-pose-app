@@ -3,14 +3,35 @@
 # app_server/pyproject.toml. Does not bump the version or build the wheel
 # (see scripts/build/build_wheel.sh).
 #
+# The release description is docs/releases/<version>.md: a short summary
+# written for users. CHANGELOG.md keeps the full record of every change.
+#
 # Prerequisites:
-#   - Version + CHANGELOG.md notes committed and pushed to origin/main
+#   - Version, the dated CHANGELOG.md heading and docs/releases/<version>.md
+#     committed and pushed to origin/main
 #   - gh authenticated with permission to create releases
 #
 # Usage (from anywhere):
-#   ./scripts/publish_github_release.sh
+#   ./scripts/publish_github_release.sh            # tag, push, create the release
+#   ./scripts/publish_github_release.sh --dry-run  # run the checks and print the
+#                                                  # notes; tags and publishes nothing
 
 set -euo pipefail
+
+DRY_RUN=0
+if [[ "${1:-}" == "--dry-run" ]]; then
+  DRY_RUN=1
+elif [[ -n "${1:-}" ]]; then
+  echo "Usage: $0 [--dry-run]" >&2
+  exit 2
+fi
+
+# python3 first: a plain `python` is often not on PATH.
+PYTHON="${PYTHON:-$(command -v python3 || command -v python || true)}"
+if [[ -z "${PYTHON}" ]]; then
+  echo "ERROR: python3 not found. Set PYTHON to a Python 3.11+ interpreter." >&2
+  exit 1
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -27,7 +48,7 @@ if ! gh auth status >/dev/null 2>&1; then
 fi
 
 # --- Version from pyproject.toml (you set this; the script never increments) ---
-VERSION="$(python - <<'PY'
+VERSION="$("${PYTHON}" - <<'PY'
 import tomllib
 from pathlib import Path
 path = Path("app_server/pyproject.toml")
@@ -44,17 +65,24 @@ TAG="v${VERSION}"
 echo "Project version: ${VERSION}"
 echo "Git tag:         ${TAG}"
 
-# --- Guardrails ---
+# --- Guardrails (a dry run reports them as warnings, so it can preview a release branch) ---
+fail() {
+  if [[ "${DRY_RUN}" == 1 ]]; then
+    echo "WARNING (would stop a real release): $1" >&2
+  else
+    echo "ERROR: $1" >&2
+    exit 1
+  fi
+}
+
 if [[ -n "$(git status --porcelain)" ]]; then
-  echo "ERROR: working tree is not clean. Commit or stash first." >&2
   git status --short
-  exit 1
+  fail "working tree is not clean. Commit or stash first."
 fi
 
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 if [[ "${BRANCH}" != "main" ]]; then
-  echo "ERROR: must be on main (currently '${BRANCH}')." >&2
-  exit 1
+  fail "must be on main (currently '${BRANCH}')."
 fi
 
 git fetch origin main --tags
@@ -62,43 +90,44 @@ git fetch origin main --tags
 LOCAL="$(git rev-parse HEAD)"
 REMOTE="$(git rev-parse origin/main)"
 if [[ "${LOCAL}" != "${REMOTE}" ]]; then
-  echo "ERROR: local main is not in sync with origin/main." >&2
-  echo "  local:  ${LOCAL}"
-  echo "  remote: ${REMOTE}"
-  echo "Pull/push until they match, then re-run." >&2
-  exit 1
+  fail "local HEAD (${LOCAL}) is not origin/main (${REMOTE}). Pull/push until they match."
 fi
 
-NOTES_FILE="$(mktemp)"
-trap 'rm -f "${NOTES_FILE}"' EXIT
+NOTES_FILE="docs/releases/${VERSION}.md"
 
-python - "${VERSION}" "${NOTES_FILE}" <<'PY'
+"${PYTHON}" - "${VERSION}" "${NOTES_FILE}" <<'PY'
 import re
 import sys
 from pathlib import Path
 
-version, out_path = sys.argv[1], sys.argv[2]
-text = Path("CHANGELOG.md").read_text()
-# Headings look like: ### [2.3.0.3] — 2026-08-27
+version, notes_path = sys.argv[1], Path(sys.argv[2])
+changelog = Path("CHANGELOG.md").read_text()
+# The release PR dates the heading: ### [2.4.4.0] — 2026-11-03
 heading = re.compile(
     rf"^### \[{re.escape(version)}\](?:\s+[—–-].*)?\s*$",
     re.MULTILINE,
 )
-match = heading.search(text)
-if not match:
+if not heading.search(changelog):
     sys.exit(
-        f"ERROR: CHANGELOG.md has no notes heading '### [{version}]'. "
-        "Add that section before releasing."
+        f"ERROR: CHANGELOG.md has no heading '### [{version}] — YYYY-MM-DD'. "
+        "Rename the .devN heading in the release PR first."
     )
-start = match.end()
-nxt = re.search(r"^### \[", text[start:], re.MULTILINE)
-body = text[start : start + nxt.start() if nxt else None]
-# Keep the heading as the first line of the GitHub release notes.
-notes = text[match.start() : match.end()] + body
-notes = notes.strip() + "\n"
-Path(out_path).write_text(notes)
-print(f"Found CHANGELOG notes ({len(notes.splitlines())} lines).")
+if not notes_path.is_file() or not notes_path.read_text().strip():
+    sys.exit(
+        f"ERROR: {notes_path} is missing or empty. Write the release summary for "
+        "users there in the release PR (see DEV.md, Cutting a release)."
+    )
+print(f"Release notes: {notes_path} ({len(notes_path.read_text().splitlines())} lines).")
 PY
+
+if [[ "${DRY_RUN}" == 1 ]]; then
+  echo
+  echo "----- ${NOTES_FILE} -----"
+  cat "${NOTES_FILE}"
+  echo "-------------------------"
+  echo "Dry run: no tag created, nothing pushed, no release created."
+  exit 0
+fi
 
 if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
   EXISTING_SHA="$(git rev-parse "${TAG}^{commit}")"
