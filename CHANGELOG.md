@@ -13,7 +13,7 @@ GitHub Releases use the matching `### [X.Y.Z.W]` section from this file. A `### 
 * **Training a crop-and-zoom model** waits until its detector has finished, and fails with the reason if the detector failed or is gone. Then, under the GPU lock, the detector predicts on the label file, LP's box stage turns those predictions into training boxes with the threshold, `litpose crop` crops the frames, and `litpose train --detector_model` trains. Each labeled frame gets its own box; a frame with too few confident anchors is cropped to the whole frame. The log lists the share of each keypoint's labels inside the training crops. The detector's prediction on the label file is rerun with `--overwrite`, so its `image_preds/<label file>/predictions.csv` no longer holds the train/val/test split from its own training.
   Tests: `tests/test_cropzoom_train.py` (waits or fails on the detector, launches the chain, runs predict → boxes → crop → train, keeps an unlabeled first frame, gives each labeled frame its own box (real LP; skipped in CI), a failed step fails the model); `model-detail.component.spec.ts` "names the detector and shows why LPA failed the model".
 * **Inference** runs a crop-and-zoom model behind its detector (`litpose predict --detector` with the box setting). A model whose detector is missing or unfinished is skipped, and the Run inference dialog says why. Every model now gets its batch size through LP's `--batch_size`.
-  Tests: `test_cropzoom.py` `test_inference_runs_behind_the_detector_or_says_why_not`; `test_predict_wrapper.py` (`--batch_size`; needs the GPU env, not in CI).
+  Tests: `test_cropzoom.py` `test_inference_runs_behind_the_detector_or_says_why_not`; `test_predict_wrapper.py` (`--batch_size`).
 * **Models page:** a crop-and-zoom model and its detector can't be renamed (LP stores their paths); deleting a detector, from the Models page or the File Manager, warns and names its crop-and-zoom models. Migration 004 leaves a trained crop-and-zoom model's config alone (it points at the detector's crops).
   Tests: `test_cropzoom.py` `test_rename_refused_for_detector_and_cropzoom_model`; `model-delete-dialog.component.spec.ts` "warns before deleting a detector, naming its crop-and-zoom pose models"; `test_fix_config_data_dirs_004.py` `test_trained_cropzoom_model_left_alone_untrained_fixed`.
 
@@ -28,6 +28,9 @@ Tests: `video-player-state.spec.ts` "counts the frame on screen, not the nearest
 * **Viewer: the frame-rate warning names each view's rate.** When the views of a session have different frame rates, the warning now lists them (for example "top 29.97 fps, side 30 fps"), so a 29.97 vs 30 mismatch, which the exact rates now catch, is easy to tell apart.
 
 Test: `frame-rate-warning.spec.ts` (names each view and its rate; no warning when the rates match or there is one view).
+
+* **Developers: the inference-wrapper tests run anywhere and in CI.** (#208, #229) `tests/test_predict_wrapper.py` no longer needs a conda env named `lp`, runs from any directory, and keeps its batch-size cache in its own temp folder (`LITPOSE_PREDICT_BATCH_SIZE_CACHE`), so a real inference run no longer changes its results. Users' cache stays at `/tmp/litpose_predict_batch_size_cache.json`.
+  Test: `test_predict_wrapper.py` `test_caching_logic` (writes and reads the cache at the configured path; failed before the change).
 
 ### [2.4.4.0] — 2026-11-03
 

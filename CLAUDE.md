@@ -34,7 +34,6 @@ honcho -f Procfile.dev start
 # Backend
 cd app_server
 pytest tests/
-# Note: tests/test_predict_wrapper.py is excluded from CI (requires conda env "lp" + GPU)
 
 # Frontend unit tests
 cd web_ui

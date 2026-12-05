@@ -1,17 +1,27 @@
 import json
-import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
+
+INFERENCE_DIR = Path(__file__).resolve().parent.parent / "src" / "litpose_app" / "utils" / "inference"
 
 
 @pytest.fixture
 def wrapper_paths():
     return {
-        "wrapper": os.path.abspath("src/litpose_app/utils/inference/predict_wrapper.py"),
-        "fake": os.path.abspath("src/litpose_app/utils/inference/fake_predict.py")
+        "wrapper": str(INFERENCE_DIR / "predict_wrapper.py"),
+        "fake": str(INFERENCE_DIR / "fake_predict.py"),
     }
+
+
+@pytest.fixture(autouse=True)
+def cache_file(tmp_path, monkeypatch):
+    """Point the wrapper's batch-size cache at tmp_path, away from the shared /tmp file."""
+    path = tmp_path / "batch_size_cache.json"
+    monkeypatch.setenv("LITPOSE_PREDICT_BATCH_SIZE_CACHE", str(path))
+    return path
 
 def create_model_dir(tmp_path, name, model_type, backbone="resnet50"):
     model_dir = tmp_path / name
@@ -24,8 +34,7 @@ def run_wrapper(wrapper_path, model_dir, extra_args=None):
     if extra_args is None:
         extra_args = []
 
-    # We use conda run -n lp to ensure 'yaml' is available in the wrapper
-    cmd = ["conda", "run", "-n", "lp", sys.executable, wrapper_path, "--fake", model_dir, "dummy_video.mp4"] + extra_args
+    cmd = [sys.executable, wrapper_path, "--fake", model_dir, "dummy_video.mp4"] + extra_args
 
     result = subprocess.run(
         cmd,
@@ -66,12 +75,7 @@ def test_non_oom_error_stops_retry(tmp_path, wrapper_paths):
     assert "Command failed with return code 1 (not an OOM error)" in result.stdout
     assert result.returncode == 1
 
-def test_caching_logic(tmp_path, wrapper_paths):
-    # Clear cache first
-    cache_file = "/tmp/litpose_predict_batch_size_cache.json"
-    if os.path.exists(cache_file):
-        os.remove(cache_file)
-
+def test_caching_logic(tmp_path, wrapper_paths, cache_file):
     model_dir = create_model_dir(tmp_path, "cache_model", "heatmap", backbone="resnet18")
 
     # First run: start with 16, it fails (fake_predict OOMs > 8), retries with 8, succeeds.
@@ -79,9 +83,7 @@ def test_caching_logic(tmp_path, wrapper_paths):
     assert "Success with batch size 8" in result.stdout
 
     # Check if cache file exists and has the value
-    assert os.path.exists(cache_file)
-    with open(cache_file) as f:
-        cache = json.load(f)
+    cache = json.loads(cache_file.read_text())
     assert cache["resnet18_context_False"] == 8
 
     # Second run: should use cached value 8 without retry
@@ -94,7 +96,3 @@ def test_caching_logic(tmp_path, wrapper_paths):
     model_dir_2 = create_model_dir(tmp_path, "other_model", "heatmap", backbone="resnet34")
     result3 = run_wrapper(wrapper_paths["wrapper"], model_dir_2, ["--initial_batch_size", "8"])
     assert "Using cached batch size 8 for resnet18_context_False" not in result3.stdout
-
-    # Clean up
-    if os.path.exists(cache_file):
-        os.remove(cache_file)

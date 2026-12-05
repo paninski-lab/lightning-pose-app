@@ -37,7 +37,7 @@ The Viewer frame and time fields stay custom (`.jump-field`). DaisyUI `input` is
 
 Write or update tests in the same change as the behavior. A spec should fail when something a user does breaks, not when wording changes. A control renamed in its role or `aria-label`, or a changed shortcut, needs the spec updated to match. A change to tip, button, or help wording alone needs no test.
 
-- Backend: `cd app_server && pytest --ignore=tests/test_predict_wrapper.py`. Skip `test_predict_wrapper.py` unless you mean to; it needs a GPU-oriented env and is excluded from CI.
+- Backend: `cd app_server && pytest`.
 - UI you touched: `cd web_ui && npx ng lint` and a targeted `npx ng test --no-watch --browsers=ChromeHeadless --include=<spec>`. Run the full UI suite when the change is shared (a component under `components/`, global styles, or keyboard/routing used by more than one page).
 - Prefer specs next to the code (`*.spec.ts`). Assert what a user can do: clicks, keyboard, typed frame/time, slider bounds. Query by role or `aria-label`. Do not assert `data-tip` text, button copy, or class lists unless that text or class is the fix.
 - Delete a spec that only covered a method which moved to a child. Do not keep a parent test alive with stubs for behavior the parent no longer owns. For a parent with heavy children, stub those children (`TestBed.overrideComponent`), as in `labeler-page.component.spec.ts`.
