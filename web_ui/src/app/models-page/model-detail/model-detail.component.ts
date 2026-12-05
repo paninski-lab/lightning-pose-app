@@ -70,6 +70,9 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
   private currentController: AbortController | null = null;
   private toast = inject(ToastService);
   private pollInterval?: number;
+  // Log files with a request still waiting for the server. A poll skips them,
+  // so a slow answer is not asked for (and appended) twice.
+  private logsInFlight = new Set<string>();
 
   ngOnChanges(changes: SimpleChanges) {
     // Return early if model_relative_path hasn't changed (stable identifier)
@@ -144,6 +147,7 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
       clearInterval(this.pollInterval);
       this.pollInterval = undefined;
     }
+    this.logsInFlight = new Set();
   }
 
   private logPollIter(options?: { initial: boolean }) {
@@ -195,6 +199,9 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
   }) {
     // If controller is gone, don't fetch
     if (!this.currentController) return;
+    if (this.logsInFlight.has(logEntry.filename)) return;
+    const inFlight = this.logsInFlight;
+    inFlight.add(logEntry.filename);
 
     fetch(logEntry.logUrl, {
       signal: this.currentController.signal,
@@ -258,6 +265,7 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
           variant: 'error',
         });
         console.error(`Error fetching ${logEntry.filename}:`, error);
-      });
+      })
+      .finally(() => inFlight.delete(logEntry.filename));
   }
 }

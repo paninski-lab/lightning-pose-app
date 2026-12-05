@@ -144,3 +144,55 @@ describe('ModelDetailComponent — crop and zoom', () => {
     );
   });
 });
+
+describe('ModelDetailComponent — log polling', () => {
+  afterEach(() => jasmine.clock().uninstall());
+
+  it('shows log text once when the server answers slower than the poll', async () => {
+    jasmine.clock().install();
+    const pending: (() => void)[] = [];
+    spyOn(window, 'fetch').and.callFake(
+      () =>
+        new Promise<Response>((resolve) => {
+          pending.push(() =>
+            resolve(
+              new Response('line\n', {
+                status: 206,
+                headers: { 'Content-Range': 'bytes 0-4/5' },
+              }),
+            ),
+          );
+        }),
+    );
+    await TestBed.configureTestingModule({
+      imports: [ModelDetailComponent],
+      providers: [
+        {
+          provide: ProjectInfoService,
+          useValue: { projectInfo: { model_dir: '/m' } },
+        },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(ModelDetailComponent);
+    fixture.componentRef.setInput('selectedModel', {
+      model_relative_path: 'pose',
+      model_kind: 'normal',
+      config: { model: { model_type: 'heatmap', losses_to_use: [] } },
+    });
+    fixture.detectChanges();
+    fixture.componentInstance.activeTab.set('logs');
+
+    // Two polls go by while the first requests are still waiting.
+    jasmine.clock().tick(3100);
+    jasmine.clock().uninstall();
+    pending.forEach((answer) => answer());
+    await new Promise((r) => setTimeout(r, 50));
+    fixture.detectChanges();
+
+    const stdout = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('.collapse'),
+    ).find((el) => el.textContent?.includes('train_stdout.log'));
+    expect(stdout?.querySelector('pre')?.textContent?.trim()).toBe('line');
+    fixture.destroy();
+  });
+});
