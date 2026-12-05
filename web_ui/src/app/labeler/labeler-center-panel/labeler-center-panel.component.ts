@@ -555,12 +555,12 @@ export class LabelerCenterPanelComponent implements OnChanges {
   }
 
   protected handleMVAutoLabelClick(labelFile: MVLabelFile, frame: MVFrame) {
-    this.isMVAutoLabeling.set(true);
-    const abortSignal = this.abortController.signal;
     const sessionKey = mvf(frame).autolabelSessionKey;
     if (!sessionKey) {
       return;
     }
+    this.isMVAutoLabeling.set(true);
+    const abortSignal = this.abortController.signal;
     this.sessionService
       .mvAutoLabel(frame, sessionKey)
       .then((response: GetMVAutoLabelsResponse) => {

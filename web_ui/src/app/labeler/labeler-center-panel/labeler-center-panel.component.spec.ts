@@ -809,6 +809,81 @@ describe('LabelerCenterPanelComponent Next and keypoint selection', () => {
   });
 });
 
+describe('LabelerCenterPanelComponent multiview calibration buttons', () => {
+  it('keeps the frame usable when Project keypoints to all views is pressed on a frame with no session key', async () => {
+    const projectInfo = jasmine.createSpyObj(
+      'ProjectInfoService',
+      ['projectContext'],
+      { projectInfo: { data_dir: 'data', views: ['top', 'side'] } },
+    );
+    projectInfo.projectContext.and.returnValue({
+      projectInfo: { views: ['top', 'side'] },
+    });
+    const calibration = jasmine.createSpyObj('CameraCalibrationService', [
+      'getCalibrationStatus',
+    ]);
+    calibration.getCalibrationStatus.and.resolveTo('none');
+    const session = jasmine.createSpyObj('SessionService', [
+      'saveMVFrame',
+      'mvAutoLabel',
+    ]);
+
+    await TestBed.configureTestingModule({
+      imports: [LabelerCenterPanelComponent],
+      providers: [
+        { provide: ProjectInfoService, useValue: projectInfo },
+        { provide: CameraCalibrationService, useValue: calibration },
+        { provide: SessionService, useValue: session },
+      ],
+    })
+      .overrideComponent(LabelerCenterPanelComponent, {
+        remove: { imports: [ImageLabelWidgetComponent] },
+        add: { imports: [ImageLabelWidgetStubComponent] },
+      })
+      .compileComponents();
+
+    const fixture = TestBed.createComponent(LabelerCenterPanelComponent);
+    fixture.componentRef.setInput('numLabeledFramesGetter', () => 0);
+    fixture.componentRef.setInput('labelFile', {
+      key: 'CollectedData',
+      views: [
+        { viewName: 'top', csvPath: 'CollectedData_top.csv' },
+        { viewName: 'side', csvPath: 'CollectedData_side.csv' },
+      ],
+    });
+    fixture.componentRef.setInput('hasNextFrame', true);
+    // The key has no session part, so the frame has no session key.
+    fixture.componentRef.setInput('frame', {
+      key: 'f',
+      views: ['top'].map((viewName) => ({
+        viewName,
+        imgPath: `labeled-data/s/f_${viewName}.png`,
+        keypoints: [],
+        originalKeypoints: [],
+      })),
+    } as MVFrame);
+    fixture.detectChanges();
+
+    const buttons: HTMLButtonElement[] = Array.from(
+      fixture.nativeElement.querySelectorAll('button'),
+    );
+    const button = (text: string) =>
+      buttons.find((b) => b.textContent!.includes(text))!;
+    const project = button('Project keypoints to all views');
+    expect(project.disabled).toBeTrue();
+    expect(button('Refine calibration').disabled).toBeTrue();
+
+    project.click();
+    fixture.detectChanges();
+    expect(session.mvAutoLabel).not.toHaveBeenCalled();
+    expect(button('Load Calibration').disabled).toBeFalse();
+    const nextFrame = jasmine.createSpy('nextFrame');
+    fixture.componentInstance.nextFrame.subscribe(nextFrame);
+    button('Next →').click();
+    expect(nextFrame).toHaveBeenCalledTimes(1);
+  });
+});
+
 @Component({ selector: 'app-image-label-widget', template: '' })
 class ImageLabelWidgetStubComponent {
   fv = input();
