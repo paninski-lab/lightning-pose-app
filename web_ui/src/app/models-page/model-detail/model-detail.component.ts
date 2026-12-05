@@ -20,6 +20,24 @@ import { TerminalCommandComponent } from '../../components/terminal-command/term
 /** A log request still unanswered after this long is dropped and asked for again. */
 const LOG_FETCH_TIMEOUT_MS = 30_000;
 
+/**
+ * The page's signal plus a timeout that frees a hung request, so the next poll
+ * asks again. Browsers before Chrome 116 / Firefox 124 / Safari 17.4 lack
+ * AbortSignal.any or AbortSignal.timeout; they get the page's signal alone.
+ */
+function logFetchSignal(pageSignal: AbortSignal): AbortSignal {
+  if (
+    typeof AbortSignal.any !== 'function' ||
+    typeof AbortSignal.timeout !== 'function'
+  ) {
+    return pageSignal;
+  }
+  return AbortSignal.any([
+    pageSignal,
+    AbortSignal.timeout(LOG_FETCH_TIMEOUT_MS),
+  ]);
+}
+
 @Component({
   selector: 'app-model-detail',
   imports: [
@@ -203,15 +221,12 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
     // If controller is gone, don't fetch
     if (!this.currentController) return;
     if (this.logsInFlight.has(logEntry.filename)) return;
+    const signal = logFetchSignal(this.currentController.signal);
     const inFlight = this.logsInFlight;
     inFlight.add(logEntry.filename);
 
     fetch(logEntry.logUrl, {
-      // The timeout frees a hung request, so the next poll asks again.
-      signal: AbortSignal.any([
-        this.currentController.signal,
-        AbortSignal.timeout(LOG_FETCH_TIMEOUT_MS),
-      ]),
+      signal,
       headers: {
         Range: `bytes=${logEntry.nextOffset}-`,
       },

@@ -210,7 +210,12 @@ def _sorted_order(table: _Table) -> list[int]:
 
 
 def _check_same_frames(tables: dict[str | None, _Table]) -> None:
-    """Refuse when the view files don't list the same frames."""
+    """Refuse when the view files' frame keys don't match one to one.
+
+    The key is the frame path with the view taken out of its ``<session>_<view>`` folder, so a
+    layout that pairs views some other way (LP pairs them by image name) is refused too, and the
+    message says what didn't match rather than claiming the frames differ.
+    """
     first_view, first = next(iter(tables.items()))
     expected = sorted(first.keys)
     for view, table in tables.items():
@@ -219,9 +224,11 @@ def _check_same_frames(tables: dict[str | None, _Table]) -> None:
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"The view files don't hold the same frames ({first_view} and {view}"
-                    + (f", for example {', '.join(extra)}" if extra else "")
-                    + "), so they were not sorted."
+                    f"The frame paths in the {first_view} and {view} files don't match once the "
+                    "view is taken out of each <session>_<view> folder"
+                    + (f" (for example {', '.join(extra)})" if extra else "")
+                    + ", so they were not sorted. Sorting needs that folder layout "
+                    "to pair each view's rows."
                 ),
             )
 
