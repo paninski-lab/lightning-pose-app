@@ -1,0 +1,78 @@
+"""How many frames litpose predict reads at a time ("Frames at a time" in Run inference).
+
+The value goes to LP's ``--batch_size``. Without CUDA, LP runs on the CPU (macOS too),
+where its config default (96) can exhaust memory (#224), so the app starts at 8 there.
+With CUDA it starts at what last worked for that model on this machine, else 96.
+``predict_wrapper.py`` halves it on a memory error and saves what worked here.
+
+Standard library only at import: predict_wrapper.py runs it as a plain script.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+CPU_START_BATCH_SIZE = 8
+# LP's config default for predict.sequence_length.
+GPU_START_BATCH_SIZE = 96
+
+
+def cache_file() -> Path:
+    """Where the sizes that worked are kept. Tests set LITPOSE_PREDICT_BATCH_SIZE_CACHE."""
+    return Path(
+        os.environ.get("LITPOSE_PREDICT_BATCH_SIZE_CACHE")
+        or "/tmp/litpose_predict_batch_size_cache.json"
+    )
+
+
+def _load() -> dict:
+    try:
+        data = json.loads(cache_file().read_text())
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _key(accelerator: str, model_dir: str | Path) -> str:
+    return f"{accelerator}:{os.path.realpath(model_dir)}"
+
+
+def cached_batch_size(accelerator: str, model_dir: str | Path) -> int | None:
+    """The size that last worked for this model on this device, if any."""
+    value = _load().get(_key(accelerator, model_dir))
+    return value if isinstance(value, int) and value >= 1 else None
+
+
+def save_batch_size(accelerator: str, model_dir: str | Path, value: int) -> None:
+    """Remember that ``value`` worked for this model on this device."""
+    cache = _load()
+    cache[_key(accelerator, model_dir)] = value
+    try:
+        cache_file().write_text(json.dumps(cache))
+    except Exception as e:
+        print(f"Warning: Could not save batch size cache to {cache_file()}: {e}")
+
+
+def automatic_batch_size(accelerator: str, model_dir: str | Path) -> int:
+    """The starting size when the user does not give one."""
+    if accelerator != "gpu":
+        return CPU_START_BATCH_SIZE
+    return cached_batch_size(accelerator, model_dir) or GPU_START_BATCH_SIZE
+
+
+def detect_accelerator() -> str:
+    """'gpu' or 'cpu', as LP picks it (CUDA only; macOS runs on CPU). Imports torch."""
+    try:
+        from lightning_pose.utils.device import get_accelerator
+
+        return get_accelerator()
+    except ImportError:
+        pass
+    try:
+        import torch
+
+        return "gpu" if torch.cuda.is_available() else "cpu"
+    except ImportError:
+        return "cpu"

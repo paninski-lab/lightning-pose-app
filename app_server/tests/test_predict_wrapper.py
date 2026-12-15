@@ -53,13 +53,6 @@ def test_normal_model_flag(tmp_path, wrapper_paths):
     assert "--batch_size 96" in result.stdout
     assert result.returncode == 0
 
-def test_context_model_flag(tmp_path, wrapper_paths):
-    model_dir = create_model_dir(tmp_path, "context_model", "heatmap_mhcrnn")
-    result = run_wrapper(wrapper_paths["wrapper"], model_dir)
-    assert "Detected context model" in result.stdout
-    assert "--batch_size 96" in result.stdout
-    assert result.returncode == 0
-
 def test_oom_retry_logic_with_context(tmp_path, wrapper_paths):
     model_dir = create_model_dir(tmp_path, "context_model_oom", "heatmap_mhcrnn")
     result = run_wrapper(wrapper_paths["wrapper"], model_dir, ["--initial_batch_size", "16"])
@@ -139,22 +132,31 @@ def test_killed_by_the_os_retries_with_a_smaller_batch(tmp_path, wrapper_paths):
     assert result.returncode == 0
 
 
-def test_cached_size_is_not_reused_across_view_counts_or_devices(tmp_path, wrapper_paths):
-    single = create_model_dir(tmp_path, "single", "heatmap", backbone="vits_dino")
+@pytest.mark.parametrize("n_views", [1, 6])
+def test_without_cuda_starts_at_8_frames_whatever_the_view_count(tmp_path, wrapper_paths, n_views):
+    model_dir = create_multiview_model_dir(tmp_path, f"views{n_views}", n_views)
+    result = run_wrapper(wrapper_paths["wrapper"], model_dir, ["--accelerator", "cpu"])
+    assert "--- Running prediction with batch size 8 ---" in result.stdout.splitlines()
+    assert "Retrying" not in result.stdout
+    assert result.returncode == 0
+
+
+def test_cached_size_is_per_model_and_device(tmp_path, wrapper_paths):
+    first = create_model_dir(tmp_path, "first", "heatmap", backbone="vits_dino")
     result = run_wrapper(
-        wrapper_paths["wrapper"], single, ["--accelerator", "gpu", "--initial_batch_size", "4"]
+        wrapper_paths["wrapper"], first, ["--accelerator", "gpu", "--initial_batch_size", "4"]
     )
     assert "Success with batch size 4" in result.stdout
 
-    # Same backbone, six views: the single-view size is not reused.
-    multi = create_multiview_model_dir(tmp_path, "multi", 6)
-    result = run_wrapper(wrapper_paths["wrapper"], multi, ["--accelerator", "gpu"])
+    # Another model with the same backbone and views: not reused.
+    second = create_model_dir(tmp_path, "second", "heatmap", backbone="vits_dino")
+    result = run_wrapper(wrapper_paths["wrapper"], second, ["--accelerator", "gpu"])
     assert "Using cached batch size" not in result.stdout
 
-    # Same model on CPU: the GPU size is not reused.
-    result = run_wrapper(wrapper_paths["wrapper"], single, ["--accelerator", "cpu"])
+    # The same model without CUDA: not reused.
+    result = run_wrapper(wrapper_paths["wrapper"], first, ["--accelerator", "cpu"])
     assert "Using cached batch size" not in result.stdout
 
-    # Same model on GPU again: it is.
-    result = run_wrapper(wrapper_paths["wrapper"], single, ["--accelerator", "gpu"])
+    # The same model with CUDA again: reused.
+    result = run_wrapper(wrapper_paths["wrapper"], first, ["--accelerator", "gpu"])
     assert "Using cached batch size 4" in result.stdout

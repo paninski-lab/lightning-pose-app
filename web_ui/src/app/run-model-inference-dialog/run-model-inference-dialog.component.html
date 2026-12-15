@@ -86,6 +86,27 @@
             >
           }
         </div>
+        @if (r.framesAtATime != null) {
+          <div class="flex items-center gap-2 mb-4 text-sm">
+            <label for="frames-at-a-time" class="font-semibold"
+              >Frames at a time</label
+            >
+            <input
+              id="frames-at-a-time"
+              type="number"
+              min="1"
+              step="1"
+              class="input input-sm w-24"
+              aria-label="Frames at a time"
+              [class.input-error]="!framesValid()"
+              [value]="framesAtATime() ?? ''"
+              (input)="onFramesInput($event)"
+            />
+            <span class="opacity-60"
+              >Lower it if inference runs out of memory.</span
+            >
+          </div>
+        }
       } @else if (resolveError()) {
         <p class="text-sm text-warning mb-4">{{ resolveError() }}</p>
       }
@@ -164,7 +185,8 @@
             [disabled]="
               selectedPaths().size === 0 ||
               (resolveResult()?.runs?.length ?? 1) === 0 ||
-              !!eksValidationError()
+              !!eksValidationError() ||
+              !framesValid()
             "
             (click)="startInference()"
           >

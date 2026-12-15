@@ -90,6 +90,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Warm up anipose in the background (first run is ~1-2s slow).
     asyncio.create_task(anyio.to_thread.run_sync(warm_up_anipose))
+    # Ask LP once whether there is CUDA, for Run inference's "Frames at a time" (~3 s).
+    asyncio.create_task(anyio.to_thread.run_sync(inference.server_accelerator))
 
     # Clear stale GPU lock info on startup if the OS lock is free.
     # This covers any task type (inference, training) that might have survived

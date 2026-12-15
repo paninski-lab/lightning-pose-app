@@ -4,6 +4,7 @@ import {
   computed,
   DestroyRef,
   inject,
+  linkedSignal,
   OnDestroy,
   OnInit,
   output,
@@ -68,6 +69,21 @@ export class RunModelInferenceDialogComponent implements OnInit, OnDestroy {
   protected resolveResult = signal<ResolveInferenceResponse | null>(null);
   protected resolveLoading = signal(false);
   protected resolveError = signal<string | null>(null);
+
+  /** Frames litpose predict reads at a time; starts at the automatic value for the
+   * selected models (8 without CUDA). Empty: each model's automatic value. */
+  protected framesAtATime = linkedSignal<number | null>(
+    () => this.resolveResult()?.framesAtATime ?? null,
+  );
+  protected framesValid = computed(() => {
+    const n = this.framesAtATime();
+    return n === null || (Number.isInteger(n) && n >= 1);
+  });
+
+  protected onFramesInput(event: Event) {
+    const text = (event.target as HTMLInputElement).value.trim();
+    this.framesAtATime.set(text === '' ? null : Number(text));
+  }
 
   protected inferState = signal<InferUiState>({ status: 'idle', progress: 0 });
   protected logLines = signal<string[]>([]);
@@ -200,13 +216,19 @@ export class RunModelInferenceDialogComponent implements OnInit, OnDestroy {
   protected async startInference() {
     if (this.inferenceActive()) return;
     const selected = Array.from(this.selectedPaths());
-    if (selected.length === 0) return;
+    if (selected.length === 0 || !this.framesValid()) return;
+    const frames = this.framesAtATime();
 
     this.logLines.set([]);
     this.currentTaskId.set(null);
     this.inferState.set({ status: 'waiting', progress: 0 });
     try {
-      const { taskId } = await this.sessionService.inferTask(selected, ['all']);
+      const { taskId } = await this.sessionService.inferTask(
+        selected,
+        ['all'],
+        [],
+        frames,
+      );
       if (this.isDestroyed) return;
       this.currentTaskId.set(taskId);
       this.subscribeToStream(taskId);
