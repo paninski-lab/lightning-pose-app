@@ -6,6 +6,13 @@ This file is the full record. A GitHub Release's description is the shorter summ
 
 ## 📝 Release Notes
 
+### [2.5.0.1.dev0]
+
+* **Cancelling inference stops `litpose predict`.** (#223) Cancel stopped only the helper that runs `litpose predict`, so the prediction kept running with no parent and kept using memory. Cancel now stops the helper and every process it started, on Linux, macOS and Windows.
+  Test: `tests/routes/test_inference_cancel.py` `test_cancel_stops_the_predict_child` (the predict child is gone after cancel, and the task is CANCELLED; fails on the old code).
+* **Stopping the server stops the training and inference it started, and an interrupted run says why.** (#217) Stopping only the server process (for example `kill <pid>`, which sends SIGTERM) left the train scheduler and `litpose train` running, and the leftover scheduler kept starting PENDING models. The server now stops running inference and the scheduler when it shuts down; the scheduler stops its training on SIGTERM, SIGHUP (terminal closed) or Ctrl-C and marks the run FAILED with "Training was stopped because Lightning Pose App shut down." A run still marked as training when the app starts, whose process is gone (for example after the computer restarted), is marked FAILED with a reason instead of no reason. The reason shows on the model's page. While the app runs from `honcho` with reload, a reload now also stops training.
+  Tests: `tests/test_train_scheduler_shutdown.py` `test_sigterm_to_scheduler_stops_training_and_records_why`, `test_server_shutdown_stops_scheduler_training_and_inference`, `test_run_left_running_is_marked_failed_with_a_reason_on_next_start` (all fail on the old code).
+
 ### [2.5.0.0] — 2026-12-04
 
 Built for Lightning Pose 2.5.0: crop-and-zoom training needs it, and this release was checked with LP 2.5.0 installed from PyPI (training, crop and zoom, inference, recommended settings).

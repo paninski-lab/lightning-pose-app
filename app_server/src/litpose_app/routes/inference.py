@@ -30,6 +30,7 @@ from ..ignored_video_dirs import ignored_video_dirs
 from ..paths.project_videos import iter_project_mp4s
 from ..session_view import session_of
 from ..utils.gpu_lock import gpu_lock_blocking, read_gpu_task
+from ..utils.process_tree import stop_process_tree
 from .validate_files import calibration_file_issues
 
 logger = logging.getLogger(__name__)
@@ -729,11 +730,17 @@ def cancel_inference_task(taskId: str) -> dict:
         st.status = InferenceStatus.CANCELLED
         proc = _active_procs_by_task.get(taskId)
     if proc is not None:
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        # Stop the wrapper and the litpose predict it started (#223).
+        stop_process_tree(proc.pid)
     return {"ok": True}
+
+
+def cancel_all_inference_tasks() -> None:
+    """Cancel every unfinished inference task and stop its processes (server shutdown)."""
+    with _status_lock:
+        task_ids = list(_status_by_task)
+    for task_id in task_ids:
+        cancel_inference_task(task_id)
 
 
 @router.get("/app/v0/inference/task/active")
