@@ -5,6 +5,12 @@ where its config default (96) can exhaust memory (#224), so the app starts at 8 
 With CUDA it starts at what last worked for that model on this machine, else 96.
 ``predict_wrapper.py`` halves it on a memory error and saves what worked here.
 
+A ViT-B (or larger) backbone on the GPU starts at 32, and a remembered size above 32 is
+not used for it (Q-36). At 64, a ViT-B DINOv3 model filled a 12 GB card; under WSL2 and
+Windows the driver then spills into system memory instead of raising "CUDA out of
+memory", so the run takes minutes instead of seconds (12 min 22 s against 12 s for 994
+frames), never halves, and its size used to be saved as one that works.
+
 Standard library only at import: predict_wrapper.py runs it as a plain script.
 """
 
@@ -17,6 +23,27 @@ from pathlib import Path
 CPU_START_BATCH_SIZE = 8
 # LP's config default for predict.sequence_length.
 GPU_START_BATCH_SIZE = 96
+LARGE_BACKBONE_GPU_BATCH_SIZE = 32
+
+# LP names transformer backbones by ViT size: vitt_ (tiny), vits_ (small), vitb_ (base).
+# It has no list of large ones, so the size is read from the name. Base and up count.
+_LARGE_VIT_PREFIXES = ("vitb_", "vitl_", "vith_", "vitg_")
+
+
+def is_large_backbone(backbone: str | None) -> bool:
+    """A ViT-B or larger backbone, by LP's naming (vitb_dinov3, vitb_sam2, ...)."""
+    return isinstance(backbone, str) and backbone.startswith(_LARGE_VIT_PREFIXES)
+
+
+def model_backbone(model_dir: str | Path) -> str | None:
+    """``model.backbone`` from the model's config.yaml, or None if it can't be read."""
+    try:
+        import yaml
+
+        config = yaml.safe_load((Path(model_dir) / "config.yaml").read_text()) or {}
+        return (config.get("model") or {}).get("backbone")
+    except Exception:
+        return None
 
 
 def cache_file() -> Path:
@@ -59,7 +86,11 @@ def automatic_batch_size(accelerator: str, model_dir: str | Path) -> int:
     """The starting size when the user does not give one."""
     if accelerator != "gpu":
         return CPU_START_BATCH_SIZE
-    return cached_batch_size(accelerator, model_dir) or GPU_START_BATCH_SIZE
+    cached = cached_batch_size(accelerator, model_dir)
+    if is_large_backbone(model_backbone(model_dir)):
+        # Also caps sizes saved before this rule, or a large size the user typed once.
+        return min(cached or LARGE_BACKBONE_GPU_BATCH_SIZE, LARGE_BACKBONE_GPU_BATCH_SIZE)
+    return cached or GPU_START_BATCH_SIZE
 
 
 def detect_accelerator() -> str:

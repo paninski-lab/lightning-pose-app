@@ -160,3 +160,14 @@ def test_cached_size_is_per_model_and_device(tmp_path, wrapper_paths):
     # The same model with CUDA again: reused.
     result = run_wrapper(wrapper_paths["wrapper"], first, ["--accelerator", "gpu"])
     assert "Using cached batch size 4" in result.stdout
+
+
+def test_vit_b_on_gpu_starts_at_32_and_a_typed_size_is_used_as_typed(tmp_path, wrapper_paths):
+    model_dir = create_model_dir(tmp_path, "big", "heatmap", backbone="vitb_dinov3")
+    result = run_wrapper(wrapper_paths["wrapper"], model_dir, ["--accelerator", "gpu"])
+    assert "--- Running prediction with batch size 32 ---" in result.stdout.splitlines()
+
+    result = run_wrapper(
+        wrapper_paths["wrapper"], model_dir, ["--accelerator", "gpu", "--initial_batch_size", "64"]
+    )
+    assert "--- Running prediction with batch size 64 ---" in result.stdout.splitlines()

@@ -31,10 +31,12 @@ def data_dir(register_project) -> Path:
     return data_dir
 
 
-def _model(data_dir: Path, name: str) -> Path:
+def _model(data_dir: Path, name: str, backbone: str = "resnet50") -> Path:
     d = data_dir / "models" / name
     d.mkdir(parents=True)
-    (d / "config.yaml").write_text(yaml.safe_dump({"model": {"model_type": "heatmap"}}))
+    (d / "config.yaml").write_text(
+        yaml.safe_dump({"model": {"model_type": "heatmap", "backbone": backbone}})
+    )
     (d / "train_status.json").write_text(json.dumps({"status": "COMPLETED"}))
     return d
 
@@ -65,6 +67,37 @@ def test_with_cuda_the_automatic_value_is_what_last_worked_else_the_default(clie
     # Several models: the smallest, so none starts above what worked for it.
     _model(data_dir, "m2")
     assert _resolve(client, ["m1", "m2"])["framesAtATime"] == 32
+
+
+@pytest.mark.parametrize("backbone", ["vitb_dinov3", "vitb_sam2", "vitb_imagenet"])
+def test_with_cuda_a_vit_b_model_starts_at_32(client, data_dir, monkeypatch, backbone):
+    """At 64 a ViT-B DINOv3 model filled a 12 GB card, and under WSL/Windows the driver
+    spilled into system memory instead of failing: 12 min instead of 12 s (Q-36)."""
+    monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
+    _model(data_dir, "big", backbone=backbone)
+    assert _resolve(client, ["big"])["framesAtATime"] == 32
+
+
+def test_a_remembered_size_above_32_is_not_used_for_a_vit_b_model(client, data_dir, monkeypatch):
+    monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
+    big = _model(data_dir, "big", backbone="vitb_dinov3")
+    # 96 "worked" before: slowly, by spilling into system memory, so it was saved.
+    predict_batch.save_batch_size("gpu", big, 96)
+    assert _resolve(client, ["big"])["framesAtATime"] == 32
+    # A smaller size that worked is still used.
+    predict_batch.save_batch_size("gpu", big, 16)
+    assert _resolve(client, ["big"])["framesAtATime"] == 16
+
+
+def test_small_backbones_and_cpu_are_unchanged(client, data_dir, monkeypatch):
+    monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
+    _model(data_dir, "small", backbone="vits_dinov3")
+    _model(data_dir, "conv", backbone="resnet50")
+    assert _resolve(client, ["small"])["framesAtATime"] == 96
+    assert _resolve(client, ["conv"])["framesAtATime"] == 96
+    monkeypatch.setattr(inference, "server_accelerator", lambda: "cpu")
+    _model(data_dir, "big", backbone="vitb_dinov3")
+    assert _resolve(client, ["big"])["framesAtATime"] == 8
 
 
 @pytest.mark.parametrize("frames, expected", [(12, ["--initial_batch_size", "12"]), (None, [])])
