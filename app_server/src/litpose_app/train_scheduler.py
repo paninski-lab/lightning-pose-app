@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -101,7 +102,8 @@ def _read_status(path: Path) -> TrainStatus | None:
 def _write_status(path: Path, status: TrainStatus) -> None:
     """Atomically write a TrainStatus to the given path via a temp file."""
     tmp = path.with_suffix(".tmp")
-    with open(tmp, "x") as f:
+    # "w", not "x": a .tmp left by an interrupted write must not block every later one.
+    with open(tmp, "w") as f:
         json.dump(status.model_dump(), f, indent=2)
     tmp.replace(path)
 
@@ -136,9 +138,15 @@ def _launch_training(model_dir: Path, model_base: Path) -> subprocess.Popen:
     return proc
 
 
-def _fail(model_dir: Path, message: str) -> None:
-    """Mark a task FAILED with a message, also written to its stderr log."""
-    _write_status(model_dir / "train_status.json", TrainStatus(status="FAILED", error=message))
+def _fail(model_dir: Path, message: str, current: TrainStatus | None = None) -> None:
+    """Mark a task FAILED with a message, also written to its stderr log. Given the
+    current status, its other fields (pid, how far training got) are kept."""
+    failed = (
+        current.model_copy(update={"status": "FAILED", "error": message})
+        if current
+        else TrainStatus(status="FAILED", error=message)
+    )
+    _write_status(model_dir / "train_status.json", failed)
     with open(model_dir / "train_stderr.log", "a") as err:
         err.write(f"[LPA] {message}\n")
 
@@ -189,7 +197,7 @@ def _stop_active_training(proc: subprocess.Popen | None, model_dir: Path | None)
         stop_process_tree(proc.pid)
     ts = _read_status(model_dir / "train_status.json")
     if ts and ts.status in _RUNNING:
-        _fail(model_dir, STOPPED_AT_SHUTDOWN)
+        _fail(model_dir, STOPPED_AT_SHUTDOWN, ts)
     clear_gpu_task()
 
 
@@ -268,7 +276,7 @@ def train_scheduler_loop(poll_interval_seconds: float = 2.0) -> None:
                             and ts.pid
                             and not _is_pid_alive(ts.pid)
                         ):
-                            _fail(d, _defunct_message(ts.pid))
+                            _fail(d, _defunct_message(ts.pid), ts)
                             logger.info("Marked %s as FAILED due to defunct PID %s", d.name, ts.pid)
                             # Also clear the GPU task if it matches this defunct task.
                             # This prevents the UI from showing a stuck active task after it failed.
@@ -310,7 +318,9 @@ def train_scheduler_loop(poll_interval_seconds: float = 2.0) -> None:
                 time.sleep(poll_interval_seconds)
 
     finally:
-        # Runs on SIGTERM/SIGHUP (SystemExit) and Ctrl-C (KeyboardInterrupt).
+        # Runs on SIGTERM/SIGHUP (SystemExit) and Ctrl-C (KeyboardInterrupt). A second
+        # signal (the server's SIGTERM right after Ctrl-C) must not cut this short.
+        _ignore_stop_signals()
         _stop_active_training(_active_proc, _active_model_dir)
         if _gpu_lock_ctx is not None:
             try:
@@ -318,11 +328,24 @@ def train_scheduler_loop(poll_interval_seconds: float = 2.0) -> None:
             except Exception as e:
                 logger.error("Error releasing GPU lock: %s", e)
 
+_STOP_SIGNALS = ("SIGTERM", "SIGHUP", "SIGINT")
+
+
+def _ignore_stop_signals() -> None:
+    """Ignore further stop signals while the scheduler cleans up (main thread only)."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for name in _STOP_SIGNALS:
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
+
+
 def _exit_on_stop_signals() -> None:
     """Turn SIGTERM (server shutdown) and SIGHUP (terminal closed) into SystemExit, so
     train_scheduler_loop stops its training on the way out. Windows has neither signal:
     there the server stops the scheduler's process tree and the next start marks the run."""
     def _exit(signum: int, _frame: object) -> None:
+        _ignore_stop_signals()
         raise SystemExit(128 + signum)
 
     for name in ("SIGTERM", "SIGHUP"):

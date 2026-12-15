@@ -22,9 +22,16 @@ from fastapi.testclient import TestClient
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is POSIX-only")
 
-# Fake `litpose train`: starts a child, writes both PIDs, then waits.
+# Fake `litpose train`: starts a child, writes both PIDs, then waits. With
+# FAKE_SLOW_EXIT set it takes 3 s to exit on SIGINT/SIGTERM, as real training can.
 FAKE_LITPOSE = f"""#!{sys.executable}
-import os, subprocess, sys, time
+import os, signal, subprocess, sys, time
+if os.environ.get("FAKE_SLOW_EXIT"):
+    def _slow(*_):
+        time.sleep(3)
+        os._exit(1)
+    signal.signal(signal.SIGINT, _slow)
+    signal.signal(signal.SIGTERM, _slow)
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
 open("train_pids.txt", "w").write(f"{{os.getpid()}} {{child.pid}}")
 child.wait()
@@ -110,19 +117,48 @@ def test_sigterm_to_scheduler_stops_training_and_records_why(scheduler_env):
         _kill_leftovers([scheduler.pid, *pids])
 
 
+@posix_only
+def test_ctrl_c_then_server_sigterm_still_records_why(scheduler_env, monkeypatch):
+    """Ctrl-C reaches the scheduler and training; the server's shutdown then sends the
+    scheduler SIGTERM while it is still waiting for training to exit."""
+    monkeypatch.setenv("FAKE_SLOW_EXIT", "1")
+    model_dir = scheduler_env
+    (model_dir / "train_status.json").write_text(json.dumps({"status": "PENDING"}))
+    scheduler = _start_scheduler()
+    pids: list[int] = []
+    try:
+        pids = _training_pids(model_dir)
+        os.kill(pids[0], signal.SIGINT)
+        scheduler.send_signal(signal.SIGINT)
+        time.sleep(0.3)
+        scheduler.send_signal(signal.SIGTERM)
+        scheduler.wait(timeout=30)
+
+        status = _status(model_dir)
+        assert status["status"] == "FAILED"
+        assert status["error"]
+    finally:
+        _kill_leftovers([scheduler.pid, *pids])
+
+
 def test_run_left_running_is_marked_failed_with_a_reason_on_next_start(scheduler_env):
     model_dir = scheduler_env
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
     (model_dir / "train_status.json").write_text(
-        json.dumps({"status": "TRAINING", "pid": dead.pid})
+        json.dumps({"status": "TRAINING", "pid": dead.pid, "progress": {"completed": 7, "total": 300}})
     )
+    # Left by a write that was interrupted; it must not block the next one.
+    (model_dir / "train_status.tmp").write_text("{")
     scheduler = _start_scheduler()
     try:
         assert _wait_for(lambda: _status(model_dir)["status"] not in RUNNING)
         status = _status(model_dir)
         assert status["status"] == "FAILED"
         assert status["error"]
+        # How far it got is kept.
+        assert status["pid"] == dead.pid
+        assert status["progress"] == {"completed": 7, "total": 300}
     finally:
         scheduler.kill()
         scheduler.wait()
