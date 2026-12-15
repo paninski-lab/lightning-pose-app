@@ -70,6 +70,7 @@ def detect_accelerator() -> str:
         return get_accelerator()
     except ImportError:
         pass
+    # Only for LP older than 2.4.2, which has no get_accelerator; the same rule as LP's.
     try:
         import torch
 

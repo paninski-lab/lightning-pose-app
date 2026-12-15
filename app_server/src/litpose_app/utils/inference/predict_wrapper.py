@@ -44,7 +44,8 @@ def main() -> None:
     parser.add_argument("--initial_batch_size", type=int, help="Initial batch size")
     parser.add_argument(
         "--accelerator", choices=["gpu", "cpu"],
-        help="Skip detecting the device (for tests)",
+        help="The device, as the server detected it. Without it the wrapper asks LP "
+        "itself, which imports torch (for running the wrapper by hand).",
     )
 
     # The rest of the arguments will be passed to litpose predict

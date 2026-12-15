@@ -71,7 +71,8 @@ export class RunModelInferenceDialogComponent implements OnInit, OnDestroy {
   protected resolveError = signal<string | null>(null);
 
   /** Frames litpose predict reads at a time; starts at the automatic value for the
-   * selected models (8 without CUDA). Empty: each model's automatic value. */
+   * selected models (8 without CUDA). Sent only when the user changed it: left as is
+   * or empty, each model starts from its own automatic value. */
   protected framesAtATime = linkedSignal<number | null>(
     () => this.resolveResult()?.framesAtATime ?? null,
   );
@@ -217,7 +218,10 @@ export class RunModelInferenceDialogComponent implements OnInit, OnDestroy {
     if (this.inferenceActive()) return;
     const selected = Array.from(this.selectedPaths());
     if (selected.length === 0 || !this.framesValid()) return;
-    const frames = this.framesAtATime();
+    const frames =
+      this.framesAtATime() === (this.resolveResult()?.framesAtATime ?? null)
+        ? null
+        : this.framesAtATime();
 
     this.logLines.set([]);
     this.currentTaskId.set(null);

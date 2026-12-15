@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import functools
 import json
 import logging
 import math
@@ -18,6 +17,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import psutil
 import yaml
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -598,6 +598,8 @@ def _run_steps(
                 "--skip_viz",
                 *step.predict_args,
             ]
+            # The server's answer, so the wrapper doesn't import torch to ask again.
+            cmd += ["--accelerator", server_accelerator()]
             if frames_at_a_time is not None:
                 cmd += ["--initial_batch_size", str(frames_at_a_time)]
             ret = _run_subprocess_with_logging(task_id, cmd)
@@ -743,10 +745,23 @@ def cancel_inference_task(taskId: str) -> dict:
         _cancel_requests.add(taskId)
         st.status = InferenceStatus.CANCELLED
         proc = _active_procs_by_task.get(taskId)
-    if proc is not None:
+        # Pin the helper's identity (PID and start time) while it still runs, so a PID
+        # the OS hands to another process after the helper exits is never signalled.
+        target = _running_process(proc)
+    if target is not None:
         # Stop the wrapper and the litpose predict it started (#223).
-        stop_process_tree(proc.pid)
+        stop_process_tree(target)
     return {"ok": True}
+
+
+def _running_process(proc: subprocess.Popen | None) -> psutil.Process | None:
+    """The psutil handle of a helper that has not exited, else None."""
+    if proc is None or proc.poll() is not None:
+        return None
+    try:
+        return psutil.Process(proc.pid)
+    except psutil.NoSuchProcess:
+        return None
 
 
 def cancel_all_inference_tasks() -> None:
@@ -866,20 +881,31 @@ def resolve_inference(
     }
 
 
-@functools.cache
+_accelerator: str | None = None
+_accelerator_lock = threading.Lock()
+
+
 def server_accelerator() -> str:
-    """'gpu' or 'cpu' as LP sees this machine, asked once in a subprocess so the server
-    does not import torch. Without an answer, 'cpu' (the smaller, safer start)."""
-    code = "from litpose_app.utils.predict_batch import detect_accelerator; print(detect_accelerator())"
-    try:
-        out = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, text=True, timeout=300
-        ).stdout.strip().splitlines()
-        if out and out[-1] in ("gpu", "cpu"):
-            return out[-1]
-    except Exception:
-        logger.exception("Could not detect the accelerator")
-    return "cpu"
+    """'gpu' or 'cpu' as LP sees this machine, asked in a subprocess so the server does
+    not import torch. One caller asks while the others wait for its answer, and the answer
+    is kept. A failed check is not kept: it answers 'cpu' (the smaller, safer start) and
+    the next caller asks again."""
+    global _accelerator
+    with _accelerator_lock:
+        if _accelerator is not None:
+            return _accelerator
+        code = "from litpose_app.utils.predict_batch import detect_accelerator; print(detect_accelerator())"
+        try:
+            out = subprocess.run(
+                [sys.executable, "-c", code], capture_output=True, text=True, timeout=300
+            ).stdout.strip().splitlines()
+            if out and out[-1] in ("gpu", "cpu"):
+                _accelerator = out[-1]
+                return _accelerator
+            logger.warning("Could not detect the accelerator: %r", out[-1:] or "no output")
+        except Exception:
+            logger.exception("Could not detect the accelerator")
+        return "cpu"
 
 
 def automatic_frames_at_a_time(plan: InferPlan) -> int | None:

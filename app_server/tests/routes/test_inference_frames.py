@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -66,6 +69,7 @@ def test_with_cuda_the_automatic_value_is_what_last_worked_else_the_default(clie
 
 @pytest.mark.parametrize("frames, expected", [(12, ["--initial_batch_size", "12"]), (None, [])])
 def test_a_run_starts_from_the_frames_given(client, data_dir, monkeypatch, frames, expected):
+    monkeypatch.setattr(inference, "server_accelerator", lambda: "cpu")
     _model(data_dir, "m1")
     commands: list[list[str]] = []
 
@@ -82,6 +86,9 @@ def test_a_run_starts_from_the_frames_given(client, data_dir, monkeypatch, frame
     inference._futures_by_task[res.json()["taskId"]].result(timeout=10)
 
     (cmd,) = commands
+    # The server's answer is passed on, so the wrapper doesn't import torch to ask again.
+    i = cmd.index("--accelerator")
+    assert cmd[i : i + 2] == ["--accelerator", "cpu"]
     assert ("--initial_batch_size" in cmd) == bool(expected)
     if expected:
         i = cmd.index("--initial_batch_size")
@@ -95,3 +102,48 @@ def test_frames_must_be_at_least_1(client, data_dir):
         json={"projectKey": "p", "models": ["m1"], "sessions": [], "videoRelativePaths": ["videos/s1.mp4"], "framesAtATime": 0},
     )
     assert res.status_code == 422
+
+
+class _FakeRun:
+    """Stands in for subprocess.run in server_accelerator: fails first if asked, slow."""
+
+    def __init__(self, fail_first: bool = False):
+        self.calls = 0
+        self.fail_first = fail_first
+        self.lock = threading.Lock()
+
+    def __call__(self, *args, **kwargs):
+        with self.lock:
+            self.calls += 1
+            n = self.calls
+        time.sleep(0.2)
+        if self.fail_first and n == 1:
+            raise subprocess.TimeoutExpired("python", 300)
+        return subprocess.CompletedProcess(args, 0, stdout="gpu\n", stderr="")
+
+
+@pytest.fixture
+def fresh_detection(monkeypatch):
+    monkeypatch.setattr(inference, "_accelerator", None)
+
+
+def test_accelerator_is_asked_once_for_concurrent_callers(monkeypatch, fresh_detection):
+    fake = _FakeRun()
+    monkeypatch.setattr(inference.subprocess, "run", fake)
+    results: list[str] = []
+    threads = [threading.Thread(target=lambda: results.append(inference.server_accelerator())) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == ["gpu"] * 4
+    assert fake.calls == 1
+
+
+def test_a_failed_accelerator_check_is_not_remembered(monkeypatch, fresh_detection):
+    fake = _FakeRun(fail_first=True)
+    monkeypatch.setattr(inference.subprocess, "run", fake)
+    assert inference.server_accelerator() == "cpu"
+    assert inference.server_accelerator() == "gpu"
+    assert inference.server_accelerator() == "gpu"
+    assert fake.calls == 2

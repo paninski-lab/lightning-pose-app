@@ -17,16 +17,20 @@ import psutil
 logger = logging.getLogger(__name__)
 
 
-def stop_process_tree(pid: int, timeout: float = 10.0) -> None:
-    """Stop ``pid`` and all its descendants: terminate, wait, then kill what is left.
+def stop_process_tree(process: int | psutil.Process, timeout: float = 10.0) -> None:
+    """Stop a process (PID or psutil.Process) and all its descendants: terminate, wait,
+    then kill what is left.
 
     The parent is terminated first and given ``timeout`` seconds, so a process that
     handles SIGTERM (the train scheduler) can stop its own children and record why.
     The descendants are listed before that, so ones the parent leaves behind are
-    still found. On Windows, terminate is already a hard kill.
+    still found. On Windows, terminate is already a hard kill. Given a psutil.Process
+    made earlier, nothing is signalled if its PID now belongs to another process.
     """
     try:
-        parent = psutil.Process(pid)
+        parent = process if isinstance(process, psutil.Process) else psutil.Process(process)
+        if not parent.is_running():
+            return
     except psutil.NoSuchProcess:
         return
     try:

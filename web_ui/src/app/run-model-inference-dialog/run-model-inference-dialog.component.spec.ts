@@ -54,7 +54,7 @@ describe('RunModelInferenceDialogComponent', () => {
     return { fixture, sessionService, field, run };
   }
 
-  it('prefills Frames at a time with the automatic value and runs with it', async () => {
+  it('prefills Frames at a time with the automatic value; left as is, each model uses its own', async () => {
     const { fixture, sessionService, field, run } = await setup(8);
     expect(field.value).toBe('8');
 
@@ -64,7 +64,7 @@ describe('RunModelInferenceDialogComponent', () => {
       ['m1'],
       ['all'],
       [],
-      8,
+      null,
     );
   });
 

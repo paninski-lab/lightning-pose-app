@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import threading
 import time
@@ -63,3 +64,31 @@ def test_cancel_stops_the_predict_child(client, tmp_path: Path):
     finally:
         if not _gone(child_pid):
             psutil.Process(child_pid).kill()
+
+
+class _ExitedHelper:
+    """A helper that has exited and been reaped, whose PID the OS gave to another process."""
+
+    def __init__(self, pid: int):
+        self.pid = pid
+
+    def poll(self) -> int:
+        return 0
+
+
+def test_cancel_leaves_alone_a_process_that_reused_the_helpers_pid(client):
+    task_id = str(uuid.uuid4())
+    stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        inference.set_status(task_id, status=inference.InferenceStatus.RUNNING)
+        with inference._status_lock:
+            inference._active_procs_by_task[task_id] = _ExitedHelper(stranger.pid)
+
+        assert client.post(f"/app/v0/inference/task/{task_id}/cancel").status_code == 200
+        time.sleep(0.5)
+        assert stranger.poll() is None, "cancel signalled a process that isn't the helper"
+    finally:
+        with inference._status_lock:
+            inference._active_procs_by_task.pop(task_id, None)
+        stranger.kill()
+        stranger.wait()
