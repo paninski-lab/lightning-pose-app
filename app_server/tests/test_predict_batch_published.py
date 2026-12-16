@@ -64,3 +64,9 @@ def test_a_failed_fetch_starts_where_an_unknown_model_does(monkeypatch, publishe
 
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", offline)
     assert predict_batch.automatic_batch_size("gpu", NAME, fetch_published=True) == 96
+
+
+def test_the_org_matches_lps_hub():
+    """LP_HF_ORG copies hub.HF_ORG so the server needn't import torch: notice if LP moves."""
+    hub = pytest.importorskip("lightning_pose.models.hub")
+    assert predict_batch.LP_HF_ORG == hub.HF_ORG

@@ -232,3 +232,20 @@ def test_a_ready_made_vit_model_prefills_32_on_the_gpu(
     monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
     write_pretrained(data_dir / "models" / "mightymouse-v14-base", "mightymouse-v14-base")
     assert _resolve(client, ["mightymouse-v14-base"])["framesAtATime"] == 32
+
+
+def test_a_ready_made_model_not_downloaded_here_yet_still_prefills_32_on_the_gpu(
+    client, data_dir, monkeypatch, override_config, published_model_in_hf_cache
+):
+    """A copied project on a new computer: LP's config.yaml isn't cached, and the server
+    never fetches it; the run would start at 32, so the field must not say 96."""
+    from litpose_app.pretrained_model import write_pretrained
+
+    (override_config.LP_SYSTEM_DIR / "accepted_licenses.json").write_text(
+        json.dumps({"cc-by-nc-4.0": {"accepted_at": "2026-12-15T00:00:00"}})
+    )
+    published_model_in_hf_cache("other", "resnet50")  # nothing cached for Mighty Mouse
+    monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
+    for name in ("mightymouse-v14-base", "mightymouse-v14-small"):
+        write_pretrained(data_dir / "models" / name, name)
+        assert _resolve(client, [name])["framesAtATime"] == 32

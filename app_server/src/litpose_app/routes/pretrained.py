@@ -47,18 +47,21 @@ MIGHTY_MOUSE_SUMMARY = (
 
 # The published models the app offers, by fixed name, in the order shown; the first is the
 # default. A model LP publishes that isn't here is not offered until the app knows its size
-# and licence.
+# and licence. ``vit``: its backbone is a ViT, for "Frames at a time" before LP's config.yaml
+# is in the download cache (a copied project); once it is, LP's config decides.
 CATALOG: dict[str, dict] = {
     "mightymouse-v14-base": {
         "title": "Mighty Mouse v14 (base)",
         "summary": MIGHTY_MOUSE_SUMMARY,
         "size_mb": 345,
+        "vit": True,
         "note": "The most accurate. Best with an NVIDIA graphics card.",
     },
     "mightymouse-v14-small": {
         "title": "Mighty Mouse v14 (small)",
         "summary": MIGHTY_MOUSE_SUMMARY,
         "size_mb": 87,
+        "vit": True,
         "note": "About a quarter of the size and faster. For laptops and computers "
         "without an NVIDIA graphics card.",
     },

@@ -602,7 +602,8 @@ def _predict_command(
     cmd = [
         sys.executable, str(predict_wrapper),
         step.pretrained_name or str(step.model_dir),
-        *[str(p) for p in step.video_paths],
+        # Absolute: a ready-made model runs inside its own folder (_predict_cwd).
+        *[str(Path(p).resolve()) for p in step.video_paths],
         "--skip_viz",
         *step.predict_args,
         "--accelerator", accelerator,
@@ -969,7 +970,15 @@ def automatic_frames_at_a_time(plan: InferPlan) -> int | None:
     if not runs:
         return None
     accelerator = server_accelerator()
-    return min(predict_batch.automatic_batch_size(accelerator, m, det) for m, det in runs)
+    return min(
+        predict_batch.automatic_batch_size(
+            accelerator, m, det,
+            # A ready-made model not downloaded here yet: the server never fetches its
+            # config, but the app knows its backbone kind.
+            vit_if_unknown=isinstance(m, str) and CATALOG.get(m, {}).get("vit", False),
+        )
+        for m, det in runs
+    )
 
 
 def _detector_of(predict_args: list[str]) -> str | None:

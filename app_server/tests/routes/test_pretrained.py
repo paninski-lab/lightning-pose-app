@@ -456,3 +456,16 @@ def test_server_shutdown_stops_a_download_in_progress(monkeypatch, tmp_path):
     assert not t.is_alive() and errors
     assert not any(p.is_running() and p.status() != psutil.STATUS_ZOMBIE for p in tree)
     assert pretrained.running_helpers() == []
+
+
+def test_predict_gets_absolute_video_paths_since_it_runs_in_the_model_folder(data_dir):
+    from litpose_app.routes.inference import InferStep, _predict_command
+
+    step = InferStep(
+        kind="normal", model_dir=data_dir / "models" / BASE, session="s1",
+        video_paths=[Path("videos/s1.mp4")], predict_args=["--output-dir", "x"],
+        pretrained_name=BASE,
+    )
+    cmd = _predict_command(step, "gpu")
+    assert str(Path("videos/s1.mp4").resolve()) in cmd
+    assert "videos/s1.mp4" not in cmd

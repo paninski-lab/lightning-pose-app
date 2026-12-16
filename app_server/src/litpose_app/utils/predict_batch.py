@@ -127,16 +127,22 @@ def automatic_batch_size(
     model_dir: str | Path,
     detector_dir: str | Path | None = None,
     fetch_published: bool = False,
+    vit_if_unknown: bool = False,
 ) -> int:
     """The starting size when the user does not give one. With a crop-and-zoom detector,
     LP runs it and the pose model together with one --batch_size, so either being a
     ViT counts. ``fetch_published``: download a published model's config.yaml if it
-    isn't cached yet (the wrapper does; the server answers from the cache only)."""
+    isn't cached yet (the wrapper does; the server answers from the cache only).
+    ``vit_if_unknown``: the model's backbone is known to be a ViT if its config can't be
+    read (the server's prefill for a ready-made model not downloaded here yet)."""
     if accelerator != "gpu":
         return CPU_START_BATCH_SIZE
     cached = cached_batch_size(accelerator, model_dir)
     dirs = [model_dir] if detector_dir is None else [model_dir, detector_dir]
-    if any(is_vit_backbone(model_backbone(d, fetch_published)) for d in dirs):
+    backbones = [model_backbone(d, fetch_published) for d in dirs]
+    if vit_if_unknown and backbones[0] is None:
+        backbones[0] = "vit (assumed)"
+    if any(is_vit_backbone(b) for b in backbones):
         # Also caps sizes saved before this rule, or a large size the user typed once.
         return min(cached or VIT_GPU_BATCH_SIZE, VIT_GPU_BATCH_SIZE)
     return cached or GPU_START_BATCH_SIZE
