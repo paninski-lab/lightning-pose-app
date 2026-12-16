@@ -81,26 +81,50 @@ def register_project(override_config: RootConfig, tmp_path):
     return _register
 
 
+_HF_STUB = """# Stub of huggingface_hub for tests: a cache folder of its own, never the network.
+import os
+from pathlib import Path
+
+
+def try_to_load_from_cache(repo_id, filename, **kwargs):
+    path = Path(os.environ["LPA_TEST_HF_CACHE"]) / repo_id / filename
+    return str(path) if path.exists() else None
+
+
+def hf_hub_download(repo_id, filename, **kwargs):
+    raise OSError("offline (test stub)")
+"""
+
+
 @pytest.fixture
 def published_model_in_hf_cache(tmp_path, monkeypatch):
-    """Put LP's ``config.yaml`` of a published model in a Hugging Face cache of its own,
-    laid out as ``hub.download`` leaves it (HF_HOME, offline: never the network)."""
-    hf_home = tmp_path / "hf"
-    monkeypatch.setenv("HF_HOME", str(hf_home))
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    # huggingface_hub reads these once, at import: set them for this process too.
-    from huggingface_hub import constants
+    """Put LP's ``config.yaml`` of a published model where ``huggingface_hub`` finds it.
 
-    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(hf_home / "hub"))
-    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    A stub ``huggingface_hub`` stands in for the real one (CI doesn't install LP, which
+    brings it), in this process and in the predict wrapper's (through PYTHONPATH)."""
+    import importlib.util
+    import os
+    import sys
+
+    stub_dir = tmp_path / "hf_stub"
+    (stub_dir / "huggingface_hub").mkdir(parents=True)
+    (stub_dir / "huggingface_hub" / "__init__.py").write_text(_HF_STUB)
+    cache = tmp_path / "hf_cache"
+    cache.mkdir()
+    monkeypatch.setenv("LPA_TEST_HF_CACHE", str(cache))
+    monkeypatch.setenv(
+        "PYTHONPATH", os.pathsep.join(filter(None, [str(stub_dir), os.environ.get("PYTHONPATH")]))
+    )
+    spec = importlib.util.spec_from_file_location(
+        "huggingface_hub", stub_dir / "huggingface_hub" / "__init__.py"
+    )
+    stub = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stub)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", stub)
 
     def _put(name: str, backbone: str) -> Path:
-        repo = hf_home / "hub" / f"models--paninski-lab--{name}"
-        snapshot = repo / "snapshots" / "abc123"
-        snapshot.mkdir(parents=True)
-        (repo / "refs").mkdir()
-        (repo / "refs" / "main").write_text("abc123")
-        config = snapshot / "config.yaml"
+        config = cache / "paninski-lab" / name / "config.yaml"
+        config.parent.mkdir(parents=True)
         config.write_text(f"model:\n  model_type: heatmap\n  backbone: {backbone}\n")
         return config
 
