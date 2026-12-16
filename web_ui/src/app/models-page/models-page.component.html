@@ -62,8 +62,14 @@
         </button>
       </div>
 
+      <app-pretrained-models-card
+        [projectModels]="modelsList.models().models"
+        (added)="handlePretrainedAdded($event)"
+      />
+
       <div class="overflow-auto max-h-5/6">
         <app-models-list
+          #modelsList
           [(selectedModel)]="selectedModel"
           [(actionSelectedModels)]="selectedModelsForAction"
         ></app-models-list>

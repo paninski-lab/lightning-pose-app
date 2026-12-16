@@ -10,6 +10,7 @@ import { CreateEksModelDialogComponent } from '../create-eks-model-dialog/create
 import { ModelsListComponent } from '../models-list/models-list.component';
 import { ModelListResponseEntry } from '../modelconf';
 import { ModelDetailComponent } from './model-detail/model-detail.component';
+import { PretrainedModelsCardComponent } from './pretrained-models-card/pretrained-models-card.component';
 import { RunModelInferenceDialogComponent } from '../run-model-inference-dialog/run-model-inference-dialog.component';
 import { SplitAreaComponent, SplitComponent } from 'angular-split';
 import {
@@ -26,6 +27,7 @@ import {
     CreateEksModelDialogComponent,
     ModelsListComponent,
     ModelDetailComponent,
+    PretrainedModelsCardComponent,
     RunModelInferenceDialogComponent,
     SplitComponent,
     SplitAreaComponent,
@@ -74,6 +76,15 @@ export class ModelsPageComponent {
         this.modelsDetailComponent()?.activeTab.set('general');
       }
     }
+  }
+
+  /** A ready-made model was added: show it in the list, selected. */
+  async handlePretrainedAdded(modelPath: string) {
+    await this.modelsListComponent()?.reloadModels();
+    const added = this.modelsListComponent()
+      ?.models()
+      .models.find((m) => m.model_relative_path === modelPath);
+    if (added) this.selectedModel.set(added);
   }
 
   openRunModelInferenceDialog() {

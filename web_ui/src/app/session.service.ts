@@ -711,6 +711,35 @@ export class SessionService {
     });
   }
 
+  /** Ready-made models LP publishes (Mighty Mouse), and whether each is downloaded. */
+  async listPretrainedModels(): Promise<PretrainedCatalog> {
+    return (await this.rpc.call(
+      'listPretrainedModels',
+      {},
+    )) as PretrainedCatalog;
+  }
+
+  /**
+   * Add a ready-made model to the current project (`models/<name>/pretrained.yaml`).
+   * `acceptLicense`: the user confirmed its licence just now. Returns the model's path.
+   */
+  async addPretrainedModel(
+    name: string,
+    acceptLicense: boolean,
+  ): Promise<string> {
+    const resp = (await this.rpc.call('addPretrainedModel', {
+      projectKey: this.getProjectKeyOrThrow(),
+      name,
+      acceptLicense,
+    })) as { modelRelativePath: string };
+    return resp.modelRelativePath;
+  }
+
+  /** Start downloading a ready-made model with LP; its licence must be confirmed. */
+  async downloadPretrainedModel(name: string): Promise<void> {
+    await this.rpc.call('downloadPretrainedModel', { name });
+  }
+
   /** Return all model entries for the current project. */
   async listModels(): Promise<ModelListResponse> {
     const resp = (await this.rpc.call('listModels', {
@@ -884,4 +913,28 @@ export interface ResolveInferenceResponse {
 export interface CropSizeSuggestion {
   suggested_crop_size: number | null;
   coverage: Record<string, number>;
+}
+
+/** One ready-made model in `listPretrainedModels`. */
+export interface PretrainedModel {
+  /** Fixed published name, e.g. `mightymouse-v14-base`. */
+  name: string;
+  title: string;
+  summary: string;
+  note: string;
+  size_mb: number;
+  license_name: string;
+  license_url: string;
+  is_default: boolean;
+  downloaded: boolean;
+  downloading: boolean;
+  error: string | null;
+}
+
+export interface PretrainedCatalog {
+  /** False when the installed LP is older than 2.5.0 (no published models). */
+  available: boolean;
+  /** The licence was confirmed on this computer. */
+  license_accepted: boolean;
+  models: PretrainedModel[];
 }

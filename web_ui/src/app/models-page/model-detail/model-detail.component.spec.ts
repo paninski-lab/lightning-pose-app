@@ -116,6 +116,28 @@ describe('ModelDetailComponent', () => {
     const pre = compiled.querySelector('pre.text-xs');
     expect(pre?.textContent).toContain('smooth_param: 0.5');
   });
+
+  it('a ready-made model shows its pretrained.yaml and no training tabs', () => {
+    fixture.componentRef.setInput('selectedModel', {
+      model_name: 'mightymouse-v14-base',
+      model_relative_path: 'mightymouse-v14-base',
+      model_kind: 'pretrained',
+      pretrained_name: 'mightymouse-v14-base',
+    });
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    const tabs = Array.from(compiled.querySelectorAll('[role="tab"]')).map(
+      (t) => t.textContent?.trim(),
+    );
+    expect(tabs).toEqual(['Config']);
+    expect(compiled.textContent).toContain('Ready-made');
+    expect(compiled.textContent).toContain(
+      '/mock/model/dir/mightymouse-v14-base/pretrained.yaml',
+    );
+    const pre = compiled.querySelector('pre.text-xs');
+    expect(pre?.textContent).toContain('model: mightymouse-v14-base');
+  });
 });
 
 describe('ModelDetailComponent — crop and zoom', () => {

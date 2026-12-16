@@ -1,0 +1,159 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { PretrainedModelsCardComponent } from './pretrained-models-card.component';
+import { PretrainedCatalog, SessionService } from '../../session.service';
+import { ModelListResponseEntry } from '../../modelconf';
+
+const BASE = 'mightymouse-v14-base';
+const SMALL = 'mightymouse-v14-small';
+
+function catalog(over: Partial<PretrainedCatalog> = {}): PretrainedCatalog {
+  const entry = (name: string, size: number, isDefault: boolean) => ({
+    name,
+    title: name,
+    summary: 'Finds 42 points.',
+    note: '',
+    size_mb: size,
+    license_name: 'CC BY-NC 4.0',
+    license_url: 'https://creativecommons.org/licenses/by-nc/4.0/',
+    is_default: isDefault,
+    downloaded: false,
+    downloading: false,
+    error: null,
+  });
+  return {
+    available: true,
+    license_accepted: false,
+    models: [entry(BASE, 345, true), entry(SMALL, 87, false)],
+    ...over,
+  };
+}
+
+describe('PretrainedModelsCardComponent', () => {
+  let fixture: ComponentFixture<PretrainedModelsCardComponent>;
+  let session: jasmine.SpyObj<SessionService>;
+  let el: HTMLElement;
+  let added: string[];
+
+  async function render(
+    cat: PretrainedCatalog,
+    models: Partial<ModelListResponseEntry>[] = [],
+  ) {
+    session = jasmine.createSpyObj('SessionService', [
+      'listPretrainedModels',
+      'addPretrainedModel',
+      'downloadPretrainedModel',
+    ]);
+    session.listPretrainedModels.and.resolveTo(cat);
+    session.addPretrainedModel.and.callFake(async (name: string) => name);
+    session.downloadPretrainedModel.and.resolveTo();
+    await TestBed.configureTestingModule({
+      imports: [PretrainedModelsCardComponent],
+      providers: [{ provide: SessionService, useValue: session }],
+    }).compileComponents();
+    fixture = TestBed.createComponent(PretrainedModelsCardComponent);
+    fixture.componentRef.setInput('projectModels', models);
+    added = [];
+    fixture.componentInstance.added.subscribe((p) => added.push(p));
+    await settle();
+    el = fixture.nativeElement;
+  }
+
+  async function settle() {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  function button(name: RegExp): HTMLButtonElement {
+    const b = Array.from(el.querySelectorAll('button')).find((x) =>
+      name.test(x.textContent ?? ''),
+    );
+    if (!b) throw new Error(`no button ${name}`);
+    return b;
+  }
+
+  afterEach(() => fixture?.destroy());
+
+  it('says to update Lightning Pose when the installed LP has no ready-made models', async () => {
+    await render(catalog({ available: false, models: [] }));
+    expect(el.textContent).toContain('2.5.0');
+    expect(el.querySelectorAll('input[type="radio"]').length).toBe(0);
+    expect(el.querySelectorAll('button').length).toBe(0);
+  });
+
+  it('confirms the licence once, then adds and downloads the default (base) model', async () => {
+    await render(catalog());
+    const base = el.querySelector<HTMLInputElement>(
+      `input[type="radio"][value="${BASE}"]`,
+    )!;
+    expect(base.checked).toBeTrue();
+
+    button(/Download \(345 MB\) and add/).click();
+    await settle();
+    const dialog = el.querySelector('dialog')!;
+    expect(dialog.textContent).toContain('non-commercial');
+    expect(session.addPretrainedModel).not.toHaveBeenCalled();
+
+    button(/I agree/).click();
+    await settle();
+    expect(session.addPretrainedModel).toHaveBeenCalledWith(BASE, true);
+    expect(session.downloadPretrainedModel).toHaveBeenCalledWith(BASE);
+    expect(added).toEqual([BASE]);
+    expect(el.querySelector('dialog')).toBeNull();
+  });
+
+  it('cancelling the licence adds and downloads nothing', async () => {
+    await render(catalog());
+    button(/and add/).click();
+    await settle();
+    button(/Cancel/).click();
+    await settle();
+    expect(el.querySelector('dialog')).toBeNull();
+    expect(session.addPretrainedModel).not.toHaveBeenCalled();
+    expect(session.downloadPretrainedModel).not.toHaveBeenCalled();
+  });
+
+  it('with the licence confirmed, adds an already downloaded small model without asking', async () => {
+    const cat = catalog({ license_accepted: true });
+    cat.models[1].downloaded = true;
+    await render(cat);
+    el.querySelector<HTMLInputElement>(
+      `input[type="radio"][value="${SMALL}"]`,
+    )!.click();
+    await settle();
+    button(/^\s*Add to project\s*$/).click();
+    await settle();
+    expect(el.querySelector('dialog')).toBeNull();
+    expect(session.addPretrainedModel).toHaveBeenCalledWith(SMALL, false);
+    expect(session.downloadPretrainedModel).not.toHaveBeenCalled();
+    expect(added).toEqual([SMALL]);
+  });
+
+  it('a model already in the project cannot be added again', async () => {
+    const cat = catalog({ license_accepted: true });
+    cat.models[0].downloaded = true;
+    await render(cat, [
+      { model_relative_path: BASE, model_kind: 'pretrained', pretrained_name: BASE },
+    ]);
+    expect(el.textContent).toContain('In this project');
+    expect(
+      Array.from(el.querySelectorAll('button')).some((b) =>
+        /add/i.test(b.textContent ?? ''),
+      ),
+    ).toBeFalse();
+  });
+
+  it('shows why a download failed and offers to try again', async () => {
+    const cat = catalog({ license_accepted: true });
+    cat.models[0].error = 'Could not reach huggingface.co';
+    await render(cat, [
+      { model_relative_path: BASE, model_kind: 'pretrained', pretrained_name: BASE },
+    ]);
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'huggingface.co',
+    );
+    button(/Download \(345 MB\)/).click();
+    await settle();
+    expect(session.downloadPretrainedModel).toHaveBeenCalledWith(BASE);
+  });
+});
