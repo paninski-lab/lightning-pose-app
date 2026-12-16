@@ -1,0 +1,261 @@
+"""Ready-made models (Mighty Mouse): list, licence, download, add to a project, run, delete.
+
+LP is never run here: ``pretrained.run_lp_helper`` (the one place the app asks LP about
+published models) is replaced by a fake.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+from litpose_app.routes import pretrained
+
+BASE = "mightymouse-v14-base"
+SMALL = "mightymouse-v14-small"
+
+
+class FakeLp:
+    """Stands in for LP's hub: which models exist, which are downloaded, and downloads."""
+
+    def __init__(self):
+        self.available = True
+        self.cached: set[str] = set()
+        self.downloads: list[str] = []
+        self.fail_download: str | None = None
+
+    def __call__(self, *args: str) -> dict:
+        if args[0] == "info":
+            if not self.available:
+                return {"available": False}
+            return {
+                "available": True,
+                "names": [BASE, SMALL],
+                "cached": {n: n in self.cached for n in (BASE, SMALL)},
+            }
+        if args[0] == "download":
+            name = args[1]
+            self.downloads.append(name)
+            if self.fail_download:
+                raise RuntimeError(self.fail_download)
+            self.cached.add(name)
+            return {"path": f"/hf/{name}"}
+        raise AssertionError(args)
+
+
+@pytest.fixture
+def lp(monkeypatch) -> FakeLp:
+    fake = FakeLp()
+    monkeypatch.setattr(pretrained, "run_lp_helper", fake)
+    pretrained.reset_state()
+    yield fake
+    pretrained.reset_state()
+
+
+@pytest.fixture
+def data_dir(register_project) -> Path:
+    return register_project("p", views=[], keypoints=["nose", "tail"])
+
+
+def _models(client) -> list[dict]:
+    resp = client.post("/app/v0/rpc/listModels", json={"projectKey": "p"})
+    assert resp.status_code == 200
+    return resp.json()["models"]
+
+
+def _catalog(client) -> dict:
+    resp = client.post("/app/v0/rpc/listPretrainedModels", json={})
+    assert resp.status_code == 200
+    return resp.json()
+
+
+def _wait_download(client, name: str) -> dict:
+    for _ in range(200):
+        entry = next(m for m in _catalog(client)["models"] if m["name"] == name)
+        if not entry["downloading"]:
+            return entry
+        time.sleep(0.01)
+    raise AssertionError("download did not finish")
+
+
+def test_folder_with_pretrained_yaml_is_listed_as_ready_made(client, data_dir):
+    d = data_dir / "models" / BASE
+    d.mkdir(parents=True)
+    (d / "pretrained.yaml").write_text(yaml.safe_dump({"model": BASE}))
+
+    (entry,) = _models(client)
+    assert entry["model_relative_path"] == BASE
+    assert entry["model_kind"] == "pretrained"
+    assert entry["pretrained_name"] == BASE
+
+
+def test_catalog_offers_base_then_small_with_base_as_default(client, lp):
+    lp.cached.add(SMALL)
+    cat = _catalog(client)
+    assert cat["available"] is True
+    assert cat["license_accepted"] is False
+    assert [(m["name"], m["is_default"], m["downloaded"]) for m in cat["models"]] == [
+        (BASE, True, False),
+        (SMALL, False, True),
+    ]
+    assert [m["size_mb"] for m in cat["models"]] == [345, 87]
+    assert cat["models"][0]["license_name"] == "CC BY-NC 4.0"
+
+
+def test_catalog_is_unavailable_with_lp_older_than_2_5(client, lp):
+    lp.available = False
+    assert _catalog(client) == {"available": False, "license_accepted": False, "models": []}
+
+
+def test_download_needs_the_licence_confirmed_once_per_computer(client, lp, override_config):
+    resp = client.post("/app/v0/rpc/downloadPretrainedModel", json={"name": BASE})
+    assert resp.status_code == 409
+    assert lp.downloads == []
+
+    resp = client.post(
+        "/app/v0/rpc/downloadPretrainedModel", json={"name": BASE, "acceptLicense": True}
+    )
+    assert resp.status_code == 200
+    assert _wait_download(client, BASE)["downloaded"] is True
+    assert lp.downloads == [BASE]
+
+    saved = json.loads((override_config.LP_SYSTEM_DIR / "accepted_licenses.json").read_text())
+    assert list(saved) == ["cc-by-nc-4.0"]
+    assert _catalog(client)["license_accepted"] is True
+
+    # Confirmed once: the small model downloads without asking again.
+    resp = client.post("/app/v0/rpc/downloadPretrainedModel", json={"name": SMALL})
+    assert resp.status_code == 200
+    assert _wait_download(client, SMALL)["downloaded"] is True
+
+
+def test_failed_download_says_why_and_can_be_retried(client, lp):
+    lp.fail_download = "Could not reach huggingface.co"
+    client.post("/app/v0/rpc/downloadPretrainedModel", json={"name": BASE, "acceptLicense": True})
+    entry = _wait_download(client, BASE)
+    assert entry["downloaded"] is False
+    assert "huggingface.co" in entry["error"]
+
+    lp.fail_download = None
+    client.post("/app/v0/rpc/downloadPretrainedModel", json={"name": BASE})
+    entry = _wait_download(client, BASE)
+    assert entry["downloaded"] is True
+    assert entry["error"] is None
+
+
+def test_only_fixed_names_the_app_knows_can_be_downloaded(client, lp):
+    for name in ("mightymouse", "../evil"):
+        resp = client.post(
+            "/app/v0/rpc/downloadPretrainedModel", json={"name": name, "acceptLicense": True}
+        )
+        assert resp.status_code == 400
+    assert lp.downloads == []
+
+
+def test_add_writes_only_pretrained_yaml_and_lists_it(client, lp, data_dir):
+    resp = client.post(
+        "/app/v0/rpc/addPretrainedModel", json={"projectKey": "p", "name": BASE}
+    )
+    assert resp.status_code == 409  # licence not confirmed yet
+
+    resp = client.post(
+        "/app/v0/rpc/addPretrainedModel",
+        json={"projectKey": "p", "name": BASE, "acceptLicense": True},
+    )
+    assert resp.status_code == 200
+    folder = data_dir / "models" / BASE
+    assert sorted(p.name for p in folder.iterdir()) == ["pretrained.yaml"]
+    assert yaml.safe_load((folder / "pretrained.yaml").read_text()) == {"model": BASE}
+    assert [m["pretrained_name"] for m in _models(client)] == [BASE]
+
+    # Adding again is harmless.
+    again = client.post("/app/v0/rpc/addPretrainedModel", json={"projectKey": "p", "name": BASE})
+    assert again.status_code == 200
+
+
+def test_add_refuses_a_folder_of_the_same_name_that_is_something_else(client, lp, data_dir):
+    trained = data_dir / "models" / BASE
+    trained.mkdir(parents=True)
+    (trained / "config.yaml").write_text("model: {}\n")
+    resp = client.post(
+        "/app/v0/rpc/addPretrainedModel",
+        json={"projectKey": "p", "name": BASE, "acceptLicense": True},
+    )
+    assert resp.status_code == 409
+    assert not (trained / "pretrained.yaml").exists()
+
+
+def test_delete_removes_the_project_folder_only(client, lp, data_dir, tmp_path, monkeypatch):
+    hf_cache = tmp_path / "hf"
+    (hf_cache / "weights").mkdir(parents=True)
+    monkeypatch.setenv("HF_HOME", str(hf_cache))
+    client.post(
+        "/app/v0/rpc/addPretrainedModel",
+        json={"projectKey": "p", "name": BASE, "acceptLicense": True},
+    )
+    resp = client.post(
+        "/app/v0/rpc/deleteModel",
+        json={"projectKey": "p", "modelRelativePath": BASE, "confirmModelPath": BASE},
+    )
+    assert resp.status_code == 200
+    assert not (data_dir / "models" / BASE).exists()
+    assert (hf_cache / "weights").is_dir()
+    assert _models(client) == []
+
+
+def _project(data_dir: Path, views: list[str] | None = None):
+    from litpose_app.datatypes import Project, ProjectConfig, ProjectPaths
+
+    return Project(
+        project_key="p",
+        paths=ProjectPaths(data_dir=data_dir),
+        config=ProjectConfig(view_names=views or []),
+    )
+
+
+def test_inference_runs_the_published_name_into_the_project_folder(data_dir):
+    from litpose_app.routes.inference import _build_infer_plan, _predict_command
+
+    folder = data_dir / "models" / BASE
+    from litpose_app.pretrained_model import write_pretrained
+
+    write_pretrained(folder, BASE)
+    (step,) = _build_infer_plan(
+        _project(data_dir), [BASE], [], video_relative_paths=["videos/s1.mp4"],
+        accepted_licenses={"cc-by-nc-4.0"},
+    ).steps
+    cmd = _predict_command(step, "gpu")
+    i = cmd.index(BASE)
+    assert cmd[i + 1] == str((data_dir / "videos" / "s1.mp4").resolve())
+    assert cmd[cmd.index("--output-dir") + 1] == str(folder.resolve())
+    assert str(folder.resolve()) not in cmd[:i + 1]
+
+
+def test_inference_skips_a_ready_made_model_until_the_licence_is_confirmed_here(data_dir):
+    from litpose_app.pretrained_model import write_pretrained
+    from litpose_app.routes.inference import _build_infer_plan
+
+    write_pretrained(data_dir / "models" / BASE, BASE)
+    plan = _build_infer_plan(
+        _project(data_dir), [BASE], [], video_relative_paths=["videos/s1.mp4"]
+    )
+    assert plan.steps == []
+    assert plan.blocked == [f"{BASE} skipped: accept its licence on the Models page first"]
+
+
+def test_inference_runs_each_view_of_a_multiview_session(data_dir):
+    from litpose_app.pretrained_model import write_pretrained
+    from litpose_app.routes.inference import _build_infer_plan, _predict_command
+
+    write_pretrained(data_dir / "models" / BASE, BASE)
+    (step,) = _build_infer_plan(
+        _project(data_dir, ["top", "side"]), [BASE], [],
+        video_relative_paths=["videos/s1_top.mp4", "videos/s1_side.mp4"],
+        accepted_licenses={"cc-by-nc-4.0"},
+    ).steps
+    cmd = _predict_command(step, "gpu")
+    assert [Path(a).name for a in cmd if a.endswith(".mp4")] == ["s1_top.mp4", "s1_side.mp4"]

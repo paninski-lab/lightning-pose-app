@@ -93,6 +93,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Ask LP once whether there is CUDA, for Run inference's "Frames at a time" (~3 s).
     asyncio.create_task(anyio.to_thread.run_sync(inference.server_accelerator))
 
+    # Ask LP about its ready-made models now (a separate process that loads torch),
+    # so the Models page doesn't wait for it.
+    pretrained.warm_up()
+
     # Clear stale GPU lock info on startup if the OS lock is free.
     # This covers any task type (inference, training) that might have survived
     # a crash but is no longer actually running.
@@ -143,6 +147,7 @@ from .routes import (
     inference,
     labeler,
     models,
+    pretrained,
     project,
     rename_project_files,
     rglob,
@@ -158,6 +163,7 @@ router.include_router(extract_frames.router)
 router.include_router(configs.router)
 router.include_router(config_root.router)
 router.include_router(models.router)
+router.include_router(pretrained.router)
 router.include_router(videos.router)
 router.include_router(inference.router)
 router.include_router(validate_files.router)

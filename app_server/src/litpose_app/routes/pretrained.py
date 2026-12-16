@@ -1,0 +1,304 @@
+"""Ready-made models published by LP (Mighty Mouse): list, licence, download, add to a project.
+
+LP does the work: ``hub.known_names`` / ``hub.download`` (through ``utils/lp_hub.py``, in a
+process of its own because importing LP loads torch) and ``litpose predict <name>
+--output-dir`` (``routes/inference.py``). The app adds what LP doesn't say yet (draft LP issue
+LP-4): a title, the download size and the licence, in ``CATALOG``.
+
+The licence is confirmed once per computer, before the first download or add, and recorded
+in ``~/.lightning-pose/accepted_licenses.json``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import sys
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from litpose_app import deps
+from litpose_app.datatypes import Project
+from litpose_app.deps import ProjectInfoGetter
+from litpose_app.pretrained_model import read_pretrained, write_pretrained
+from litpose_app.rootconfig import RootConfig
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+LICENSE_ID = "cc-by-nc-4.0"
+LICENSE_NAME = "CC BY-NC 4.0"
+LICENSE_URL = "https://creativecommons.org/licenses/by-nc/4.0/"
+ACCEPTED_LICENSES_FILE = "accepted_licenses.json"
+
+MIGHTY_MOUSE_SUMMARY = (
+    "Finds 42 points on a mouse's face, ears and front paws, with no labeling or training. "
+    "Works best on head-fixed mice filmed from the side or the front of the face."
+)
+
+# The published models the app offers, by fixed name, in the order shown; the first is the
+# default. A model LP publishes that isn't here is not offered until the app knows its size
+# and licence.
+CATALOG: dict[str, dict] = {
+    "mightymouse-v14-base": {
+        "title": "Mighty Mouse v14 (base)",
+        "summary": MIGHTY_MOUSE_SUMMARY,
+        "size_mb": 345,
+        "note": "The most accurate. Best with an NVIDIA graphics card.",
+    },
+    "mightymouse-v14-small": {
+        "title": "Mighty Mouse v14 (small)",
+        "summary": MIGHTY_MOUSE_SUMMARY,
+        "size_mb": 87,
+        "note": "About a quarter of the size and faster. For laptops and computers "
+        "without an NVIDIA graphics card.",
+    },
+}
+DEFAULT_MODEL = next(iter(CATALOG))
+
+_LP_HUB = Path(__file__).resolve().parent.parent / "utils" / "lp_hub.py"
+
+
+def run_lp_helper(*args: str) -> dict:
+    """Run ``utils/lp_hub.py`` with ``args`` and return the JSON it prints. Tests replace this."""
+    proc = subprocess.run(
+        [sys.executable, str(_LP_HUB), *args],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-5:])
+        raise RuntimeError(tail or f"lp_hub.py {args[0]} failed")
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+# What LP said (asked once per server start, and updated after a download), downloads
+# in progress, and the last download error per model.
+_lock = threading.Lock()
+_info: dict | None = None
+_downloading: set[str] = set()
+_errors: dict[str, str] = {}
+
+
+def reset_state() -> None:
+    """Forget what LP said and any download state (tests)."""
+    global _info
+    with _lock:
+        _info = None
+        _downloading.clear()
+        _errors.clear()
+
+
+def _lp_info() -> dict:
+    global _info
+    with _lock:
+        if _info is not None:
+            return _info
+    try:
+        info = run_lp_helper("info")
+    except Exception as e:
+        # Not remembered, so the next request asks again.
+        logger.warning("Could not ask LP about its published models: %s", e)
+        return {"available": False, "error": str(e)}
+    with _lock:
+        _info = info
+    return info
+
+
+def warm_up() -> None:
+    """Ask LP in the background at server start, so the Models page doesn't wait for it."""
+    threading.Thread(target=_lp_info, name="lp-hub-info", daemon=True).start()
+
+
+def _offered(info: dict) -> list[str]:
+    published = set(info.get("names", []))
+    return [n for n in CATALOG if n in published]
+
+
+def _check_name(name: str) -> None:
+    info = _lp_info()
+    if not info.get("available"):
+        raise HTTPException(400, "The installed Lightning Pose has no ready-made models. "
+                                 "Update Lightning Pose to 2.5.0 or later.")
+    if name not in _offered(info):
+        raise HTTPException(400, f"Unknown ready-made model: {name}")
+
+
+# -----------------------------
+# Licence
+# -----------------------------
+
+def _licenses_path(root_config: RootConfig) -> Path:
+    return root_config.LP_SYSTEM_DIR / ACCEPTED_LICENSES_FILE
+
+
+def accepted_licenses(root_config: RootConfig) -> set[str]:
+    """Licence ids confirmed on this computer."""
+    try:
+        data = json.loads(_licenses_path(root_config).read_text())
+        return set(data) if isinstance(data, dict) else set()
+    except Exception:
+        return set()
+
+
+def _accept_license(root_config: RootConfig) -> None:
+    path = _licenses_path(root_config)
+    try:
+        data = json.loads(path.read_text())
+        data = data if isinstance(data, dict) else {}
+    except Exception:
+        data = {}
+    if LICENSE_ID in data:
+        return
+    data[LICENSE_ID] = {"accepted_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    os.replace(tmp, path)
+
+
+def license_problem(root_config_licenses: set[str]) -> str | None:
+    """Why a ready-made model can't run on this computer yet, or None."""
+    if LICENSE_ID in root_config_licenses:
+        return None
+    return "accept its licence on the Models page first"
+
+
+# -----------------------------
+# Routes
+# -----------------------------
+
+class ListPretrainedModelsRequest(BaseModel):
+    pass
+
+
+class PretrainedModelEntry(BaseModel):
+    name: str
+    title: str
+    summary: str
+    note: str
+    size_mb: int
+    license_name: str = LICENSE_NAME
+    license_url: str = LICENSE_URL
+    is_default: bool
+    downloaded: bool
+    downloading: bool
+    error: str | None = None
+
+
+class ListPretrainedModelsResponse(BaseModel):
+    # False when the installed LP has no published models (older than 2.5.0).
+    available: bool
+    license_accepted: bool
+    models: list[PretrainedModelEntry]
+
+
+@router.post("/app/v0/rpc/listPretrainedModels")
+def list_pretrained_models(
+    request: ListPretrainedModelsRequest,
+    root_config: RootConfig = Depends(deps.root_config),
+) -> ListPretrainedModelsResponse:
+    """The ready-made models this computer can use, and whether each is downloaded."""
+    info = _lp_info()
+    accepted = LICENSE_ID in accepted_licenses(root_config)
+    if not info.get("available"):
+        return ListPretrainedModelsResponse(available=False, license_accepted=accepted, models=[])
+    cached = info.get("cached", {})
+    with _lock:
+        downloading = set(_downloading)
+        errors = dict(_errors)
+    models = [
+        PretrainedModelEntry(
+            name=name,
+            title=CATALOG[name]["title"],
+            summary=CATALOG[name]["summary"],
+            note=CATALOG[name]["note"],
+            size_mb=CATALOG[name]["size_mb"],
+            is_default=name == DEFAULT_MODEL,
+            downloaded=bool(cached.get(name)),
+            downloading=name in downloading,
+            error=errors.get(name),
+        )
+        for name in _offered(info)
+    ]
+    return ListPretrainedModelsResponse(available=True, license_accepted=accepted, models=models)
+
+
+class DownloadPretrainedModelRequest(BaseModel):
+    name: str
+    # The user confirmed the licence in this request.
+    acceptLicense: bool = False
+
+
+def _require_license(root_config: RootConfig, accept: bool) -> None:
+    if accept:
+        _accept_license(root_config)
+    elif LICENSE_ID not in accepted_licenses(root_config):
+        raise HTTPException(409, f"Confirm the {LICENSE_NAME} licence first.")
+
+
+def _download(name: str) -> None:
+    try:
+        run_lp_helper("download", name)
+    except Exception as e:
+        logger.warning("Download of %s failed: %s", name, e)
+        with _lock:
+            _errors[name] = str(e) or "Download failed."
+    else:
+        with _lock:
+            if _info is not None:
+                _info.setdefault("cached", {})[name] = True
+    finally:
+        with _lock:
+            _downloading.discard(name)
+
+
+@router.post("/app/v0/rpc/downloadPretrainedModel")
+def download_pretrained_model(
+    request: DownloadPretrainedModelRequest,
+    root_config: RootConfig = Depends(deps.root_config),
+) -> dict:
+    """Start downloading a ready-made model with LP, in the background."""
+    _check_name(request.name)
+    _require_license(root_config, request.acceptLicense)
+    with _lock:
+        if request.name in _downloading:
+            return {"ok": True}
+        _downloading.add(request.name)
+        _errors.pop(request.name, None)
+    threading.Thread(target=_download, args=(request.name,), daemon=True).start()
+    return {"ok": True}
+
+
+class AddPretrainedModelRequest(BaseModel):
+    projectKey: str
+    name: str
+    acceptLicense: bool = False
+
+
+@router.post("/app/v0/rpc/addPretrainedModel")
+def add_pretrained_model(
+    request: AddPretrainedModelRequest,
+    root_config: RootConfig = Depends(deps.root_config),
+    project_info_getter: ProjectInfoGetter = Depends(deps.project_info_getter),
+) -> dict:
+    """Add a ready-made model to a project: ``models/<name>/pretrained.yaml``."""
+    _check_name(request.name)
+    _require_license(root_config, request.acceptLicense)
+    project: Project = project_info_getter(request.projectKey)
+    if project.paths.model_dir is None:
+        raise HTTPException(400, "Project model_dir is not configured.")
+    model_dir = Path(project.paths.model_dir) / request.name
+    if model_dir.exists() and read_pretrained(model_dir) != request.name:
+        raise HTTPException(
+            409, f"The project already has a folder named {request.name} in its models folder."
+        )
+    if not model_dir.exists():
+        write_pretrained(model_dir, request.name)
+    return {"modelRelativePath": request.name}
