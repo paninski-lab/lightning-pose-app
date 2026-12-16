@@ -182,16 +182,15 @@ def test_failed_download_says_plainly_what_to_do_next(client, lp):
     assert 'File "' not in error and "Traceback" not in error
 
 
-def test_the_helper_s_own_error_line_is_what_the_server_reports(monkeypatch):
-    import subprocess
-
-    def fake_run(cmd, **kwargs):
-        return subprocess.CompletedProcess(
-            cmd, 1, stdout='{"error": "LocalEntryNotFoundError: offline"}\n',
-            stderr=HF_OFFLINE_TRACEBACK,
-        )
-
-    monkeypatch.setattr(pretrained.subprocess, "run", fake_run)
+def test_the_helper_s_own_error_line_is_what_the_server_reports(monkeypatch, tmp_path):
+    helper = tmp_path / "lp_hub.py"
+    helper.write_text(
+        "import sys\n"
+        f"sys.stderr.write({HF_OFFLINE_TRACEBACK!r})\n"
+        "print('{\"error\": \"LocalEntryNotFoundError: offline\"}')\n"
+        "sys.exit(1)\n"
+    )
+    monkeypatch.setattr(pretrained, "_LP_HUB", helper)
     with pytest.raises(RuntimeError) as exc:
         pretrained.run_lp_helper("download", BASE)
     assert str(exc.value) == "LocalEntryNotFoundError: offline"
@@ -363,3 +362,97 @@ def test_an_eks_model_cannot_have_a_ready_made_member(client, data_dir):
     )
     assert resp.status_code == 400
     assert not (data_dir / "models" / "eks").exists()
+
+
+def test_lp_is_asked_once_for_callers_at_the_same_time(monkeypatch):
+    """Start-up and the first Models page visit must not each start a torch import."""
+    import threading
+
+    calls = []
+
+    def slow(*args):
+        calls.append(args)
+        time.sleep(0.3)
+        return {"available": True, "names": [BASE], "cached": {BASE: False}}
+
+    monkeypatch.setattr(pretrained, "run_lp_helper", slow)
+    pretrained.reset_state()
+    answers = []
+    threads = [
+        threading.Thread(target=lambda: answers.append(pretrained._lp_info())) for _ in range(3)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1
+    assert [a["names"] for a in answers] == [[BASE]] * 3
+    pretrained.reset_state()
+
+
+def test_callers_waiting_on_a_failed_ask_share_its_error_and_the_next_asks_again(monkeypatch):
+    import threading
+
+    calls = []
+
+    def broken(*args):
+        calls.append(args)
+        time.sleep(0.3)
+        raise RuntimeError("ImportError: libcudnn.so.9")
+
+    monkeypatch.setattr(pretrained, "run_lp_helper", broken)
+    pretrained.reset_state()
+    answers = []
+    threads = [
+        threading.Thread(target=lambda: answers.append(pretrained._lp_info())) for _ in range(3)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1
+    assert all("libcudnn" in a["error"] for a in answers)
+    pretrained._lp_info()
+    assert len(calls) == 2
+    pretrained.reset_state()
+
+
+def test_server_shutdown_stops_a_download_in_progress(monkeypatch, tmp_path):
+    """A download (and anything it started) doesn't outlive the server (#217)."""
+    import threading
+
+    import psutil
+
+    helper = tmp_path / "lp_hub.py"
+    helper.write_text(
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(pretrained, "_LP_HUB", helper)
+    errors = []
+
+    def download():
+        try:
+            pretrained.run_lp_helper("download", BASE)
+        except RuntimeError as e:
+            errors.append(e)
+
+    t = threading.Thread(target=download)
+    t.start()
+    for _ in range(100):
+        procs = pretrained.running_helpers()
+        if procs and psutil.Process(procs[0].pid).children():
+            break
+        time.sleep(0.05)
+    (proc,) = pretrained.running_helpers()
+    tree = [psutil.Process(proc.pid), *psutil.Process(proc.pid).children(recursive=True)]
+    assert len(tree) == 2
+
+    from litpose_app import main
+
+    main._stop_background_processes(main.app)
+    t.join(timeout=15)
+    assert not t.is_alive() and errors
+    assert not any(p.is_running() and p.status() != psutil.STATUS_ZOMBIE for p in tree)
+    assert pretrained.running_helpers() == []

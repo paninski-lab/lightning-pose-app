@@ -126,8 +126,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 def _stop_background_processes(app: FastAPI) -> None:
-    """Stop inference subprocesses and the train scheduler with all their children."""
+    """Stop inference subprocesses, LP helpers (a ready-made model's download) and the
+    train scheduler, with all their children."""
     inference.cancel_all_inference_tasks()
+    pretrained.stop_helpers()
     proc = getattr(app.state, "train_scheduler_process", None)
     if proc is not None and proc.is_alive():
         logger.info(f"Stopping train scheduler process [{proc.pid}]")

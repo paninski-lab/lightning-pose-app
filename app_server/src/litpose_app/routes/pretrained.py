@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import threading
+from concurrent.futures import Future
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from litpose_app.datatypes import Project
 from litpose_app.deps import ProjectInfoGetter
 from litpose_app.pretrained_model import read_pretrained, write_pretrained
 from litpose_app.rootconfig import RootConfig
+from litpose_app.utils.process_tree import stop_process_tree
 
 logger = logging.getLogger(__name__)
 
@@ -66,15 +68,41 @@ DEFAULT_MODEL = next(iter(CATALOG))
 _LP_HUB = Path(__file__).resolve().parent.parent / "utils" / "lp_hub.py"
 
 
+# LP helper processes running now, so server shutdown can stop them (#217).
+_helpers_lock = threading.Lock()
+_helpers: list[subprocess.Popen] = []
+
+
+def running_helpers() -> list[subprocess.Popen]:
+    with _helpers_lock:
+        return list(_helpers)
+
+
+def stop_helpers() -> None:
+    """Stop every LP helper (an ask or a download) and what it started (server shutdown)."""
+    for proc in running_helpers():
+        stop_process_tree(proc.pid, timeout=5)
+
+
 def run_lp_helper(*args: str) -> dict:
     """Run ``utils/lp_hub.py`` with ``args`` and return the JSON it prints. Tests replace this."""
-    proc = subprocess.run(
+    popen = subprocess.Popen(
         [sys.executable, str(_LP_HUB), *args],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
     )
-    if proc.returncode != 0:
-        raise RuntimeError(_helper_error(proc) or f"lp_hub.py {args[0]} failed")
+    with _helpers_lock:
+        _helpers.append(popen)
+    try:
+        stdout, stderr = popen.communicate()
+    finally:
+        with _helpers_lock:
+            _helpers.remove(popen)
+    proc = subprocess.CompletedProcess(popen.args, popen.returncode, stdout, stderr)
+    # No answer at all: stopped (server shutdown reaps it first, so its code reads 0).
+    if proc.returncode != 0 or not (stdout or "").strip():
+        raise RuntimeError(_helper_error(proc) or f"lp_hub.py {args[0]} stopped before answering")
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
@@ -98,33 +126,52 @@ def _last_line(text: str) -> str:
 # in progress, and the last download error per model.
 _lock = threading.Lock()
 _info: dict | None = None
+# The ask in progress: callers meanwhile wait for its answer rather than ask again.
+_info_pending: Future | None = None
 _downloading: set[str] = set()
 _errors: dict[str, str] = {}
 
 
 def reset_state() -> None:
     """Forget what LP said and any download state (tests)."""
-    global _info
+    global _info, _info_pending
     with _lock:
         _info = None
+        _info_pending = None
         _downloading.clear()
         _errors.clear()
 
 
 def _lp_info() -> dict:
-    global _info
+    """What LP said. Asking takes a process that imports torch (several seconds), so one
+    caller asks and the others meanwhile wait for its answer. A failure is shared with
+    those waiting but not remembered: the next caller asks again."""
+    global _info, _info_pending
     with _lock:
         if _info is not None:
             return _info
+        pending = _info_pending
+        if pending is None:
+            pending = _info_pending = Future()
+            asking = True
+        else:
+            asking = False
+    if not asking:
+        return pending.result()
     try:
         info = run_lp_helper("info")
     except Exception as e:
-        # Not remembered, so the next request asks again.
         logger.warning("Could not ask LP about its published models: %s", e)
-        return {"available": False, "error": str(e)}
+        info = None
+        result = {"available": False, "error": str(e)}
+    else:
+        result = info
     with _lock:
-        _info = info
-    return info
+        if info is not None:
+            _info = info
+        _info_pending = None
+    pending.set_result(result)
+    return result
 
 
 def warm_up() -> None:

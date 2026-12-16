@@ -962,7 +962,7 @@ def automatic_frames_at_a_time(plan: InferPlan) -> int | None:
     """Prefill for "Frames at a time": the smallest automatic value among the models that
     will predict, so none starts above what worked for it. None when nothing predicts."""
     runs = {
-        (s.model_dir, _detector_of(s.predict_args))
+        (s.pretrained_name or s.model_dir, _detector_of(s.predict_args))
         for s in plan.steps
         if s.kind in ("normal", "member")
     }

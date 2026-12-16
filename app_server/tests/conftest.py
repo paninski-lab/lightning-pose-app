@@ -79,3 +79,29 @@ def register_project(override_config: RootConfig, tmp_path):
         return data_dir
 
     return _register
+
+
+@pytest.fixture
+def published_model_in_hf_cache(tmp_path, monkeypatch):
+    """Put LP's ``config.yaml`` of a published model in a Hugging Face cache of its own,
+    laid out as ``hub.download`` leaves it (HF_HOME, offline: never the network)."""
+    hf_home = tmp_path / "hf"
+    monkeypatch.setenv("HF_HOME", str(hf_home))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    # huggingface_hub reads these once, at import: set them for this process too.
+    from huggingface_hub import constants
+
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(hf_home / "hub"))
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+
+    def _put(name: str, backbone: str) -> Path:
+        repo = hf_home / "hub" / f"models--paninski-lab--{name}"
+        snapshot = repo / "snapshots" / "abc123"
+        snapshot.mkdir(parents=True)
+        (repo / "refs").mkdir()
+        (repo / "refs" / "main").write_text("abc123")
+        config = snapshot / "config.yaml"
+        config.write_text(f"model:\n  model_type: heatmap\n  backbone: {backbone}\n")
+        return config
+
+    return _put
