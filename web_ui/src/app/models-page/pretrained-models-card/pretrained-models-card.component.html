@@ -5,7 +5,12 @@
   >
     <div class="card-body p-3 gap-2">
       <h2 class="card-title text-base">Ready-made models</h2>
-      @if (!cat.available) {
+      @if (!cat.available && cat.error) {
+        <div role="alert" class="alert alert-error text-xs py-1">
+          Could not ask Lightning Pose about its ready-made models:
+          {{ cat.error }}
+        </div>
+      } @else if (!cat.available) {
         <p class="text-sm opacity-70">
           Mighty Mouse is a ready-made mouse model you can run without labeling
           or training. To use it, update Lightning Pose to 2.5.0 or later.
@@ -58,7 +63,15 @@
             </span>
           } @else if (inProject()) {
             <span class="badge badge-success badge-soft">In this project</span>
-            @if (!model.downloaded) {
+            @if (!cat.license_accepted) {
+              <!-- e.g. a project copied from another computer -->
+              <button
+                class="btn btn-soft btn-primary btn-sm"
+                (click)="licenseDialogOpen.set(true)"
+              >
+                Confirm licence
+              </button>
+            } @else if (!model.downloaded) {
               <button
                 class="btn btn-soft btn-primary btn-sm"
                 (click)="onDownload()"

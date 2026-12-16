@@ -108,7 +108,26 @@ def test_catalog_offers_base_then_small_with_base_as_default(client, lp):
 
 def test_catalog_is_unavailable_with_lp_older_than_2_5(client, lp):
     lp.available = False
-    assert _catalog(client) == {"available": False, "license_accepted": False, "models": []}
+    assert _catalog(client) == {
+        "available": False, "license_accepted": False, "models": [], "error": None,
+    }
+
+
+def test_catalog_says_why_when_lp_could_not_be_asked_and_asks_again(client, monkeypatch):
+    calls = []
+
+    def broken(*args):
+        calls.append(args)
+        raise RuntimeError("ImportError: libcudnn.so.9")
+
+    monkeypatch.setattr(pretrained, "run_lp_helper", broken)
+    pretrained.reset_state()
+    cat = _catalog(client)
+    assert cat["available"] is False
+    assert "libcudnn" in cat["error"]
+    _catalog(client)
+    assert len(calls) == 2  # a failure isn't remembered
+    pretrained.reset_state()
 
 
 def test_download_needs_the_licence_confirmed_once_per_computer(client, lp, override_config):

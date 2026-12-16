@@ -952,4 +952,6 @@ export interface PretrainedCatalog {
   /** The licence was confirmed on this computer. */
   license_accepted: boolean;
   models: PretrainedModel[];
+  /** Why LP could not be asked (it failed to start); null when it answered. */
+  error?: string | null;
 }

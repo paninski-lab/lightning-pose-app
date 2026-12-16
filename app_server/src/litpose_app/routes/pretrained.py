@@ -197,6 +197,8 @@ class ListPretrainedModelsResponse(BaseModel):
     available: bool
     license_accepted: bool
     models: list[PretrainedModelEntry]
+    # Why LP could not be asked (it failed to start), when that is the reason it's unavailable.
+    error: str | None = None
 
 
 @router.post("/app/v0/rpc/listPretrainedModels")
@@ -208,7 +210,9 @@ def list_pretrained_models(
     info = _lp_info()
     accepted = LICENSE_ID in accepted_licenses(root_config)
     if not info.get("available"):
-        return ListPretrainedModelsResponse(available=False, license_accepted=accepted, models=[])
+        return ListPretrainedModelsResponse(
+            available=False, license_accepted=accepted, models=[], error=info.get("error")
+        )
     cached = info.get("cached", {})
     with _lock:
         downloading = set(_downloading)

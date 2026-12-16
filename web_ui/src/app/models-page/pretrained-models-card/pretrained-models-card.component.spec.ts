@@ -143,6 +143,31 @@ describe('PretrainedModelsCardComponent', () => {
     ).toBeFalse();
   });
 
+  it('says why when Lightning Pose could not be asked, instead of asking to update it', async () => {
+    await render(
+      catalog({ available: false, models: [], error: 'ImportError: libcudnn' }),
+    );
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'libcudnn',
+    );
+    expect(el.textContent).not.toContain('2.5.0');
+  });
+
+  it('a model in a copied project can have its licence confirmed on this computer', async () => {
+    // Weights already in this computer's cache, licence never confirmed here.
+    const cat = catalog();
+    cat.models[0].downloaded = true;
+    await render(cat, [
+      { model_relative_path: BASE, model_kind: 'pretrained', pretrained_name: BASE },
+    ]);
+    button(/Confirm licence/).click();
+    await settle();
+    button(/I agree/).click();
+    await settle();
+    expect(session.addPretrainedModel).toHaveBeenCalledWith(BASE, true);
+    expect(session.downloadPretrainedModel).not.toHaveBeenCalled();
+  });
+
   it('shows why a download failed and offers to try again', async () => {
     const cat = catalog({ license_accepted: true });
     cat.models[0].error = 'Could not reach huggingface.co';
