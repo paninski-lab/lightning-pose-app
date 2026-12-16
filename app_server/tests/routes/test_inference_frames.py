@@ -69,18 +69,22 @@ def test_with_cuda_the_automatic_value_is_what_last_worked_else_the_default(clie
     assert _resolve(client, ["m1", "m2"])["framesAtATime"] == 32
 
 
-@pytest.mark.parametrize("backbone", ["vitb_dinov3", "vitb_sam2", "vitb_imagenet"])
-def test_with_cuda_a_vit_b_model_starts_at_32(client, data_dir, monkeypatch, backbone):
-    """At 64 a ViT-B DINOv3 model filled a 12 GB card, and under WSL/Windows the driver
-    spilled into system memory instead of failing: 12 min instead of 12 s (Q-36)."""
+@pytest.mark.parametrize(
+    "backbone", ["vitb_dinov3", "vitb_sam2", "vitb_imagenet", "vits_dinov3", "vits_dino", "vitt_sam2"]
+)
+def test_with_cuda_a_vit_model_starts_at_32(client, data_dir, monkeypatch, backbone):
+    """On a 12 GB card a ViT model filled it at 64 or 96, and under WSL/Windows the driver
+    spilled into system memory instead of failing: ViT-B took 12 min instead of 12 s at 64,
+    ViT-S 41 s instead of 7 s at 96 (Q-36, D-37)."""
     monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
     _model(data_dir, "big", backbone=backbone)
     assert _resolve(client, ["big"])["framesAtATime"] == 32
 
 
-def test_a_remembered_size_above_32_is_not_used_for_a_vit_b_model(client, data_dir, monkeypatch):
+@pytest.mark.parametrize("backbone", ["vitb_dinov3", "vits_dinov3"])
+def test_a_remembered_size_above_32_is_not_used_for_a_vit_model(client, data_dir, monkeypatch, backbone):
     monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
-    big = _model(data_dir, "big", backbone="vitb_dinov3")
+    big = _model(data_dir, "big", backbone=backbone)
     # 96 "worked" before: slowly, by spilling into system memory, so it was saved.
     predict_batch.save_batch_size("gpu", big, 96)
     assert _resolve(client, ["big"])["framesAtATime"] == 32
@@ -89,12 +93,12 @@ def test_a_remembered_size_above_32_is_not_used_for_a_vit_b_model(client, data_d
     assert _resolve(client, ["big"])["framesAtATime"] == 16
 
 
-def test_small_backbones_and_cpu_are_unchanged(client, data_dir, monkeypatch):
+def test_convnets_and_cpu_are_unchanged(client, data_dir, monkeypatch):
     monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
-    _model(data_dir, "small", backbone="vits_dinov3")
     _model(data_dir, "conv", backbone="resnet50")
-    assert _resolve(client, ["small"])["framesAtATime"] == 96
+    _model(data_dir, "eff", backbone="efficientnet_b0")
     assert _resolve(client, ["conv"])["framesAtATime"] == 96
+    assert _resolve(client, ["eff"])["framesAtATime"] == 96
     monkeypatch.setattr(inference, "server_accelerator", lambda: "cpu")
     _model(data_dir, "big", backbone="vitb_dinov3")
     assert _resolve(client, ["big"])["framesAtATime"] == 8

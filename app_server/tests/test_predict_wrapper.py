@@ -162,8 +162,9 @@ def test_cached_size_is_per_model_and_device(tmp_path, wrapper_paths):
     assert "Using cached batch size 4" in result.stdout
 
 
-def test_vit_b_on_gpu_starts_at_32_and_a_typed_size_is_used_as_typed(tmp_path, wrapper_paths):
-    model_dir = create_model_dir(tmp_path, "big", "heatmap", backbone="vitb_dinov3")
+@pytest.mark.parametrize("backbone", ["vitb_dinov3", "vits_dinov3"])
+def test_vit_on_gpu_starts_at_32_and_a_typed_size_is_used_as_typed(tmp_path, wrapper_paths, backbone):
+    model_dir = create_model_dir(tmp_path, "big", "heatmap", backbone=backbone)
     result = run_wrapper(wrapper_paths["wrapper"], model_dir, ["--accelerator", "gpu"])
     assert "--- Running prediction with batch size 32 ---" in result.stdout.splitlines()
 
