@@ -93,6 +93,17 @@ def test_a_remembered_size_above_32_is_not_used_for_a_vit_model(client, data_dir
     assert _resolve(client, ["big"])["framesAtATime"] == 16
 
 
+def test_a_vit_detector_in_crop_and_zoom_starts_the_run_at_32(client, data_dir, monkeypatch):
+    """LP runs the detector and the pose model together, with one --batch_size."""
+    monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
+    _model(data_dir, "det", backbone="vitb_dinov3")
+    pose = _model(data_dir, "pose", backbone="resnet50")
+    (pose / "cropzoom.yaml").write_text(
+        yaml.safe_dump({"detector": "det", "crop_size": 256, "anchor_keypoints": ["nose"]})
+    )
+    assert _resolve(client, ["pose"])["framesAtATime"] == 32
+
+
 def test_convnets_and_cpu_are_unchanged(client, data_dir, monkeypatch):
     monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
     _model(data_dir, "conv", backbone="resnet50")
@@ -184,3 +195,26 @@ def test_a_failed_accelerator_check_is_not_remembered(monkeypatch, fresh_detecti
     assert inference.server_accelerator() == "gpu"
     assert inference.server_accelerator() == "gpu"
     assert fake.calls == 2
+
+
+def test_the_device_is_asked_once_per_run(client, data_dir, monkeypatch):
+    """Not once per step: a check that keeps failing would make every step wait."""
+    asked: list[int] = []
+
+    def counting() -> str:
+        asked.append(1)
+        return "gpu"
+
+    monkeypatch.setattr(inference, "server_accelerator", counting)
+    monkeypatch.setattr(inference, "_run_subprocess_with_logging", lambda task_id, cmd: 0)
+    _model(data_dir, "m1")
+    _model(data_dir, "m2")
+    (data_dir / "videos" / "s2.mp4").touch()
+    res = client.post(
+        "/app/v0/inference/task",
+        json={"projectKey": "p", "models": ["m1", "m2"], "sessions": [],
+              "videoRelativePaths": ["videos/s1.mp4", "videos/s2.mp4"]},
+    )
+    assert res.status_code == 200, res.text
+    inference._futures_by_task[res.json()["taskId"]].result(timeout=10)
+    assert len(asked) == 1

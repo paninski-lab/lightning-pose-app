@@ -172,3 +172,13 @@ def test_vit_on_gpu_starts_at_32_and_a_typed_size_is_used_as_typed(tmp_path, wra
         wrapper_paths["wrapper"], model_dir, ["--accelerator", "gpu", "--initial_batch_size", "64"]
     )
     assert "--- Running prediction with batch size 64 ---" in result.stdout.splitlines()
+
+
+def test_a_vit_detector_starts_a_convnet_pose_model_at_32_on_gpu(tmp_path, wrapper_paths):
+    """With --detector LP runs both models together, with one --batch_size."""
+    pose = create_model_dir(tmp_path, "pose", "heatmap", backbone="resnet50")
+    det = create_model_dir(tmp_path, "det", "heatmap", backbone="vitb_dinov3")
+    result = run_wrapper(
+        wrapper_paths["wrapper"], pose, ["--accelerator", "gpu", "--detector", det]
+    )
+    assert "--- Running prediction with batch size 32 ---" in result.stdout.splitlines()

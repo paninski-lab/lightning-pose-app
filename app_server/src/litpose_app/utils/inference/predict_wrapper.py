@@ -30,6 +30,16 @@ OOM_MARKERS = (
 )
 
 
+def detector_arg(litpose_args: list[str]) -> str | None:
+    """The crop-and-zoom detector dir given to litpose predict with --detector, if any."""
+    for i, arg in enumerate(litpose_args):
+        if arg == "--detector" and i + 1 < len(litpose_args):
+            return litpose_args[i + 1]
+        if arg.startswith("--detector="):
+            return arg.split("=", 1)[1]
+    return None
+
+
 def _killed_by_os(ret_code: int) -> bool:
     """Linux's OOM killer and macOS end a process that runs out of memory with SIGKILL."""
     sigkill = getattr(signal, "SIGKILL", None)
@@ -55,12 +65,13 @@ def main() -> None:
 
     # The model dir is the first positional litpose argument; the cache is per model.
     model_dir_path = next((arg for arg in litpose_args if not arg.startswith("-")), None)
+    detector_dir = detector_arg(litpose_args)
     accelerator = args.accelerator or detect_accelerator()
 
     if args.initial_batch_size is not None:
         batch_size = args.initial_batch_size
     else:
-        batch_size = automatic_batch_size(accelerator, model_dir_path or "")
+        batch_size = automatic_batch_size(accelerator, model_dir_path or "", detector_dir)
         if accelerator != "gpu":
             print(f"--- No CUDA GPU: starting with batch size {batch_size} ---")
         elif model_dir_path and cached_batch_size(accelerator, model_dir_path) == batch_size:

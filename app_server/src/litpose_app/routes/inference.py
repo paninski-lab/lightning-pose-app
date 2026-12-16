@@ -573,6 +573,7 @@ def _run_steps(
     memory error); without it each model starts at its automatic value.
     """
     errors: list[str] = []
+    accelerator: str | None = None
     # Nonlinear EKS model name → sessions it skipped for lack of a calibration file.
     no_calibration: dict[str, list[str]] = {}
     for i, step in enumerate(steps):
@@ -599,7 +600,11 @@ def _run_steps(
                 *step.predict_args,
             ]
             # The server's answer, so the wrapper doesn't import torch to ask again.
-            cmd += ["--accelerator", server_accelerator()]
+            if accelerator is None:
+                # Once per run, not per step: a check that keeps failing would make
+                # every step wait for it.
+                accelerator = server_accelerator()
+            cmd += ["--accelerator", accelerator]
             if frames_at_a_time is not None:
                 cmd += ["--initial_batch_size", str(frames_at_a_time)]
             ret = _run_subprocess_with_logging(task_id, cmd)
@@ -911,8 +916,21 @@ def server_accelerator() -> str:
 def automatic_frames_at_a_time(plan: InferPlan) -> int | None:
     """Prefill for "Frames at a time": the smallest automatic value among the models that
     will predict, so none starts above what worked for it. None when nothing predicts."""
-    model_dirs = {s.model_dir for s in plan.steps if s.kind in ("normal", "member")}
-    if not model_dirs:
+    runs = {
+        (s.model_dir, _detector_of(s.predict_args))
+        for s in plan.steps
+        if s.kind in ("normal", "member")
+    }
+    if not runs:
         return None
     accelerator = server_accelerator()
-    return min(predict_batch.automatic_batch_size(accelerator, d) for d in model_dirs)
+    return min(predict_batch.automatic_batch_size(accelerator, m, det) for m, det in runs)
+
+
+def _detector_of(predict_args: list[str]) -> str | None:
+    """The detector dir a crop-and-zoom step passes to litpose predict, if any."""
+    if "--detector" in predict_args:
+        i = predict_args.index("--detector")
+        if i + 1 < len(predict_args):
+            return predict_args[i + 1]
+    return None

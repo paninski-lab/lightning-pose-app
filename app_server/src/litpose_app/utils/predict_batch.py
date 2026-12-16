@@ -81,12 +81,17 @@ def save_batch_size(accelerator: str, model_dir: str | Path, value: int) -> None
         print(f"Warning: Could not save batch size cache to {cache_file()}: {e}")
 
 
-def automatic_batch_size(accelerator: str, model_dir: str | Path) -> int:
-    """The starting size when the user does not give one."""
+def automatic_batch_size(
+    accelerator: str, model_dir: str | Path, detector_dir: str | Path | None = None
+) -> int:
+    """The starting size when the user does not give one. With a crop-and-zoom detector,
+    LP runs it and the pose model together with one --batch_size, so either being a
+    ViT counts."""
     if accelerator != "gpu":
         return CPU_START_BATCH_SIZE
     cached = cached_batch_size(accelerator, model_dir)
-    if is_vit_backbone(model_backbone(model_dir)):
+    dirs = [model_dir] if detector_dir is None else [model_dir, detector_dir]
+    if any(is_vit_backbone(model_backbone(d)) for d in dirs):
         # Also caps sizes saved before this rule, or a large size the user typed once.
         return min(cached or VIT_GPU_BATCH_SIZE, VIT_GPU_BATCH_SIZE)
     return cached or GPU_START_BATCH_SIZE
