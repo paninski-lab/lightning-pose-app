@@ -166,6 +166,46 @@ def test_failed_download_says_why_and_can_be_retried(client, lp):
     assert entry["error"] is None
 
 
+# What a failed ``lp_hub.py download`` really leaves behind: the error's frames, then its type.
+HF_OFFLINE_TRACEBACK = """Traceback (most recent call last):
+  File "/env/lib/python3.12/site-packages/huggingface_hub/_snapshot_download.py", line 400, in snapshot_download
+    raise LocalEntryNotFoundError(
+huggingface_hub.errors.LocalEntryNotFoundError: Got: ConnectError: [Errno 111] Connection refused"""
+
+
+def test_failed_download_says_plainly_what_to_do_next(client, lp):
+    lp.fail_download = HF_OFFLINE_TRACEBACK
+    client.post("/app/v0/rpc/downloadPretrainedModel", json={"name": BASE, "acceptLicense": True})
+    error = _wait_download(client, BASE)["error"]
+    assert "Connection refused" in error
+    assert "huggingface.co" in error and "HF_HOME" in error
+    assert 'File "' not in error and "Traceback" not in error
+
+
+def test_the_helper_s_own_error_line_is_what_the_server_reports(monkeypatch):
+    import subprocess
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout='{"error": "LocalEntryNotFoundError: offline"}\n',
+            stderr=HF_OFFLINE_TRACEBACK,
+        )
+
+    monkeypatch.setattr(pretrained.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError) as exc:
+        pretrained.run_lp_helper("download", BASE)
+    assert str(exc.value) == "LocalEntryNotFoundError: offline"
+
+
+def test_listprojects_counts_ready_made_models(client, data_dir):
+    from litpose_app.pretrained_model import write_pretrained
+
+    write_pretrained(data_dir / "models" / BASE, BASE)
+    resp = client.post("/app/v0/rpc/listProjects")
+    (p,) = [p for p in resp.json()["projects"] if p["project_key"] == "p"]
+    assert p["stats"]["model_count"] == 1
+
+
 def test_only_fixed_names_the_app_knows_can_be_downloaded(client, lp):
     for name in ("mightymouse", "../evil"):
         resp = client.post(
@@ -278,3 +318,48 @@ def test_inference_runs_each_view_of_a_multiview_session(data_dir):
     ).steps
     cmd = _predict_command(step, "gpu")
     assert [Path(a).name for a in cmd if a.endswith(".mp4")] == ["s1_top.mp4", "s1_side.mp4"]
+
+
+def test_inference_refuses_a_name_the_app_does_not_offer(data_dir):
+    """A hand-edited pretrained.yaml can't run LP's moving alias or an unknown model."""
+    from litpose_app.pretrained_model import write_pretrained
+    from litpose_app.routes.inference import _build_infer_plan
+
+    for name in ("mightymouse", "mightymouse-v15-base"):
+        write_pretrained(data_dir / "models" / name, name)
+    plan = _build_infer_plan(
+        _project(data_dir), ["mightymouse", "mightymouse-v15-base"], [],
+        video_relative_paths=["videos/s1.mp4"], accepted_licenses={"cc-by-nc-4.0"},
+    )
+    assert plan.steps == []
+    assert len(plan.blocked) == 2
+    assert all("not a ready-made model this version of the app knows" in b for b in plan.blocked)
+
+
+def test_predict_runs_where_no_folder_shares_the_published_name(data_dir, monkeypatch):
+    """LP prefers a folder over a published name, so predict must not run where one exists."""
+    from litpose_app.pretrained_model import write_pretrained
+    from litpose_app.routes.inference import _build_infer_plan, _predict_cwd
+
+    write_pretrained(data_dir / "models" / BASE, BASE)
+    monkeypatch.chdir(data_dir / "models")  # e.g. the app was started in the models folder
+    (step,) = _build_infer_plan(
+        _project(data_dir), [BASE], [], video_relative_paths=["videos/s1.mp4"],
+        accepted_licenses={"cc-by-nc-4.0"},
+    ).steps
+    cwd = Path(_predict_cwd(step))
+    assert cwd.is_dir()
+    assert not (cwd / BASE).exists()
+
+
+def test_an_eks_model_cannot_have_a_ready_made_member(client, data_dir):
+    from litpose_app.pretrained_model import write_pretrained
+
+    write_pretrained(data_dir / "models" / BASE, BASE)
+    resp = client.post(
+        "/app/v0/rpc/createEksModel",
+        json={"projectKey": "p", "modelName": "eks", "members": [{"id": BASE}],
+              "view_names": [], "smoother": "linear"},
+    )
+    assert resp.status_code == 400
+    assert not (data_dir / "models" / "eks").exists()

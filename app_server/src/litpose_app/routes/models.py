@@ -423,6 +423,14 @@ def create_eks_model(
             detail="Model already exists.",
         )
 
+    for m in request.members:
+        member_dir = project.paths.model_dir / m.id
+        if read_pretrained(member_dir) is not None or (member_dir / "ensemble.yaml").exists():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{m.id} can't be an EKS member: only trained models can.",
+            )
+
     model_dir.mkdir(parents=True, exist_ok=False)
 
     ensemble_data = {

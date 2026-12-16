@@ -74,9 +74,24 @@ def run_lp_helper(*args: str) -> dict:
         text=True,
     )
     if proc.returncode != 0:
-        tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-5:])
-        raise RuntimeError(tail or f"lp_hub.py {args[0]} failed")
+        raise RuntimeError(_helper_error(proc) or f"lp_hub.py {args[0]} failed")
     return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def _helper_error(proc: subprocess.CompletedProcess) -> str:
+    """The helper's own one-line error, or else the last line of what it wrote."""
+    out = (proc.stdout or "").strip().splitlines()
+    if out:
+        try:
+            return json.loads(out[-1])["error"]
+        except (ValueError, KeyError, TypeError):
+            pass
+    return _last_line(proc.stderr or "")
+
+
+def _last_line(text: str) -> str:
+    """The last non-empty line: for a Python traceback, the exception type and message."""
+    return next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
 
 
 # What LP said (asked once per server start, and updated after a download), downloads
@@ -253,7 +268,11 @@ def _download(name: str) -> None:
     except Exception as e:
         logger.warning("Download of %s failed: %s", name, e)
         with _lock:
-            _errors[name] = str(e) or "Download failed."
+            _errors[name] = (
+                f"Could not download {CATALOG[name]['title']} from huggingface.co: "
+                f"{_last_line(str(e)) or 'unknown error'}. Check the internet connection, "
+                "or download it on another computer, or set HF_HOME to a folder with room."
+            )
     else:
         with _lock:
             if _info is not None:

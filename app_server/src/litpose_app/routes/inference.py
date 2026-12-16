@@ -35,7 +35,7 @@ from ..session_view import session_of
 from ..utils import predict_batch
 from ..utils.gpu_lock import gpu_lock_blocking, read_gpu_task
 from ..utils.process_tree import stop_process_tree
-from .pretrained import accepted_licenses, license_problem
+from .pretrained import CATALOG, accepted_licenses, license_problem
 from .validate_files import calibration_file_issues
 
 logger = logging.getLogger(__name__)
@@ -161,10 +161,11 @@ def _get_logs(task_id: str, from_offset: int = 0) -> list[str]:
 # Subprocess helper
 # -----------------------------
 
-def _run_subprocess_with_logging(task_id: str, cmd: list[str]) -> int:
+def _run_subprocess_with_logging(task_id: str, cmd: list[str], cwd: str | None = None) -> int:
     """Run a subprocess, capturing stdout/stderr into the task log buffer. Returns exit code."""
     proc = subprocess.Popen(
         cmd,
+        cwd=cwd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -344,8 +345,15 @@ def _build_infer_plan(
     def predict_args(model_dir: Path) -> list[str] | None:
         """``--detector ...`` for a crop-and-zoom model, ``--output-dir`` for a ready-made one;
         None (with a reason) when it can't run."""
-        if read_pretrained(model_dir) is not None:
-            if problem := license_problem(set(accepted_licenses)):
+        if (name := read_pretrained(model_dir)) is not None:
+            # Only the fixed names this app offers: not LP's moving alias, not a newer model
+            # whose licence this app has never shown.
+            problem = (
+                f"{name} is not a ready-made model this version of the app knows"
+                if name not in CATALOG
+                else license_problem(set(accepted_licenses))
+            )
+            if problem:
                 if (line := f"{model_dir.name} skipped: {problem}") not in blocked:
                     blocked.append(line)
                 return None
@@ -604,6 +612,11 @@ def _predict_command(
     return cmd
 
 
+def _predict_cwd(step: InferStep) -> str | None:
+    """Where to run ``litpose predict``. LP takes an existing folder over a published name, so a
+    ready-made model runs inside its own project folder, which never holds a folder of its name."""
+    return str(step.model_dir) if step.pretrained_name else None
+
 
 def _run_steps(
     task_id: str, steps: list[InferStep], total: int, frames_at_a_time: int | None = None
@@ -634,7 +647,7 @@ def _run_steps(
             if accelerator is None:
                 accelerator = server_accelerator()
             ret = _run_subprocess_with_logging(
-                task_id, _predict_command(step, accelerator, frames_at_a_time)
+                task_id, _predict_command(step, accelerator, frames_at_a_time), _predict_cwd(step)
             )
             if ret != 0:
                 if _is_cancelled(task_id):

@@ -7,6 +7,7 @@ which the app server never does itself, so the server runs this as a separate pr
 ``info``: ``{"available": false}`` when the installed LP has no published models (older than
 2.5.0); otherwise the fixed names LP publishes and whether each is already downloaded.
 ``download``: LP's ``hub.download``; prints ``{"path": ...}``.
+On failure it prints ``{"error": "<type>: <first line of the message>"}`` and exits 1.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ def _info() -> dict:
         repo = f"{hub.HF_ORG}/{name}"
         return all(
             isinstance(try_to_load_from_cache(repo, f), str)
-            for f in ("config.yaml", checkpoint.SAFETENSORS_NAME)
+            for f in ("config.yaml", checkpoint.SAFETENSORS_NAME, checkpoint.BACKBONE_CONFIG_NAME)
         )
 
     return {"available": True, "names": names, "cached": {n: cached(n) for n in names}}
@@ -43,12 +44,17 @@ def _download(name: str) -> dict:
 
 def main() -> None:
     command = sys.argv[1]
-    if command == "info":
-        result = _info()
-    elif command == "download":
-        result = _download(sys.argv[2])
-    else:
-        raise SystemExit(f"unknown command {command}")
+    try:
+        if command == "info":
+            result = _info()
+        elif command == "download":
+            result = _download(sys.argv[2])
+        else:
+            raise ValueError(f"unknown command {command}")
+    except Exception as e:
+        first = next((line for line in str(e).splitlines() if line.strip()), "")
+        print(json.dumps({"error": f"{type(e).__name__}: {first}".rstrip(": ")}), flush=True)
+        raise SystemExit(1)
     print(json.dumps(result), flush=True)
 
 

@@ -121,7 +121,7 @@ def test_a_run_starts_from_the_frames_given(client, data_dir, monkeypatch, frame
     _model(data_dir, "m1")
     commands: list[list[str]] = []
 
-    def fake_run(task_id: str, cmd: list[str]) -> int:
+    def fake_run(task_id: str, cmd: list[str], cwd: str | None = None) -> int:
         commands.append(cmd)
         return 0
 
@@ -206,7 +206,7 @@ def test_the_device_is_asked_once_per_run(client, data_dir, monkeypatch):
         return "gpu"
 
     monkeypatch.setattr(inference, "server_accelerator", counting)
-    monkeypatch.setattr(inference, "_run_subprocess_with_logging", lambda task_id, cmd: 0)
+    monkeypatch.setattr(inference, "_run_subprocess_with_logging", lambda task_id, cmd, cwd=None: 0)
     _model(data_dir, "m1")
     _model(data_dir, "m2")
     (data_dir / "videos" / "s2.mp4").touch()

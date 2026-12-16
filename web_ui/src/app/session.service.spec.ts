@@ -102,7 +102,7 @@ describe('SessionService session/view grouping', () => {
     ).toEqual(['unknown']);
   });
 
-  it('lists the keypoints of every model, not only the first file', async () => {
+  it('lists the keypoints of every model, reading only the start of each file', async () => {
     setUp([]);
     rpcPaths = [
       'mine/video_preds/s1.csv',
@@ -122,12 +122,20 @@ describe('SessionService session/view grouping', () => {
     const done = service.loadPredictionIndex();
     // One file per model is read for its keypoint names.
     await new Promise((r) => setTimeout(r));
-    http
-      .expectOne('/app/v0/files//models/mine/video_preds/s1.csv')
-      .flush(header(['nose', 'tail']));
-    http
-      .expectOne('/app/v0/files//models/mightymouse-v14-base/video_preds/s1.csv')
-      .flush(header(['nose_tip', 'ear_tip_left', 'nose']));
+    // Only the start of each file is asked for; the reply may cut the last line short.
+    const mine = http.expectOne(
+      '/app/v0/files//models/mine/video_preds/s1.csv',
+    );
+    expect(mine.request.headers.get('Range')).toMatch(/^bytes=0-\d+$/);
+    mine.flush(header(['nose', 'tail']).slice(0, -4), {
+      status: 206,
+      statusText: 'Partial',
+    });
+    const mm = http.expectOne(
+      '/app/v0/files//models/mightymouse-v14-base/video_preds/s1.csv',
+    );
+    expect(mm.request.headers.get('Range')).toMatch(/^bytes=0-\d+$/);
+    mm.flush(header(['nose_tip', 'ear_tip_left', 'nose'])); // a server may send it all
     await done;
     http.verify();
     const projectInfo = TestBed.inject(ProjectInfoService) as unknown as {
