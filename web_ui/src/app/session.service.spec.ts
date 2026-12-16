@@ -1,6 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
-import { provideHttpClientTesting } from '@angular/common/http/testing';
+import {
+  HttpTestingController,
+  provideHttpClientTesting,
+} from '@angular/common/http/testing';
 import { BehaviorSubject } from 'rxjs';
 
 import { SessionService } from './session.service';
@@ -97,5 +100,44 @@ describe('SessionService session/view grouping', () => {
         .getPredictionFilesForSession('trial_cam10')
         .map((p) => p.viewName),
     ).toEqual(['unknown']);
+  });
+
+  it('lists the keypoints of every model, not only the first file', async () => {
+    setUp([]);
+    rpcPaths = [
+      'mine/video_preds/s1.csv',
+      'mine/video_preds/s2.csv',
+      'mightymouse-v14-base/video_preds/s1.csv',
+    ];
+    const header = (kps: string[]) =>
+      [
+        ['scorer', ...kps.flatMap(() => ['m', 'm', 'm'])],
+        ['bodyparts', ...kps.flatMap((k) => [k, k, k])],
+        ['coords', ...kps.flatMap(() => ['x', 'y', 'likelihood'])],
+        ['0', ...kps.flatMap(() => ['1', '2', '0.9'])],
+      ]
+        .map((r) => r.join(','))
+        .join('\n');
+    const http = TestBed.inject(HttpTestingController);
+    const done = service.loadPredictionIndex();
+    // One file per model is read for its keypoint names.
+    await new Promise((r) => setTimeout(r));
+    http
+      .expectOne('/app/v0/files//models/mine/video_preds/s1.csv')
+      .flush(header(['nose', 'tail']));
+    http
+      .expectOne('/app/v0/files//models/mightymouse-v14-base/video_preds/s1.csv')
+      .flush(header(['nose_tip', 'ear_tip_left', 'nose']));
+    await done;
+    http.verify();
+    const projectInfo = TestBed.inject(ProjectInfoService) as unknown as {
+      setAllKeypoints: jasmine.Spy;
+    };
+    expect(projectInfo.setAllKeypoints).toHaveBeenCalledWith([
+      'nose',
+      'tail',
+      'nose_tip',
+      'ear_tip_left',
+    ]);
   });
 });

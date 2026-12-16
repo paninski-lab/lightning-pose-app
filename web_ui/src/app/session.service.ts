@@ -427,14 +427,29 @@ export class SessionService {
     this.projectInfoService.setAllModels(Array.from(uniqueModels).sort());
   }
 
+  /**
+   * Keypoints of every model with predictions, in model order. Models can predict
+   * different keypoints (a ready-made model such as Mighty Mouse has its own 42), so one
+   * prediction file per model is read, not only the first file.
+   */
   private async initKeypoints() {
-    /** Gets the list of keypoints from the first CSV file */
     if (this.predictionFiles.length === 0) return;
 
-    const csvFile = await this.getPredictionFile(this.predictionFiles[0]);
-    if (!csvFile) return;
-    const allKeypoints = this.csvParser.getBodyParts(csvFile);
-    this.projectInfoService.setAllKeypoints(allKeypoints);
+    const firstFilePerModel = new Map<string, PredictionFile>();
+    for (const pf of this.predictionFiles) {
+      if (!firstFilePerModel.has(pf.modelKey)) {
+        firstFilePerModel.set(pf.modelKey, pf);
+      }
+    }
+    const csvFiles = await Promise.all(
+      [...firstFilePerModel.values()].map((pf) => this.getPredictionFile(pf)),
+    );
+    const allKeypoints = new Set<string>();
+    for (const csvFile of csvFiles) {
+      if (!csvFile) continue;
+      this.csvParser.getBodyParts(csvFile).forEach((k) => allKeypoints.add(k));
+    }
+    this.projectInfoService.setAllKeypoints([...allKeypoints]);
   }
 
   /** Return all prediction files that belong to the given session key. */
