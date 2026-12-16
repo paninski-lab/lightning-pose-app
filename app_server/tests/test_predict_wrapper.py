@@ -34,6 +34,9 @@ def run_wrapper(wrapper_path, model_dir, extra_args=None):
     if extra_args is None:
         extra_args = []
 
+    if "--accelerator" not in extra_args:
+        # Tests run with or without a GPU and LP installed; pin the old (CUDA) behavior.
+        extra_args = ["--accelerator", "gpu", *extra_args]
     cmd = [sys.executable, wrapper_path, "--fake", model_dir, "dummy_video.mp4"] + extra_args
 
     result = subprocess.run(
@@ -50,18 +53,11 @@ def test_normal_model_flag(tmp_path, wrapper_paths):
     assert "--batch_size 96" in result.stdout
     assert result.returncode == 0
 
-def test_context_model_flag(tmp_path, wrapper_paths):
-    model_dir = create_model_dir(tmp_path, "context_model", "heatmap_mhcrnn")
-    result = run_wrapper(wrapper_paths["wrapper"], model_dir)
-    assert "Detected context model" in result.stdout
-    assert "--batch_size 96" in result.stdout
-    assert result.returncode == 0
-
 def test_oom_retry_logic_with_context(tmp_path, wrapper_paths):
     model_dir = create_model_dir(tmp_path, "context_model_oom", "heatmap_mhcrnn")
     result = run_wrapper(wrapper_paths["wrapper"], model_dir, ["--initial_batch_size", "16"])
 
-    assert "Detected CUDA out of memory with batch size 16" in result.stdout
+    assert "Detected out of memory with batch size 16" in result.stdout
     assert "Retrying with batch size 8" in result.stdout
     assert "Success with batch size 8" in result.stdout
     assert "--batch_size 16" in result.stdout
@@ -84,15 +80,105 @@ def test_caching_logic(tmp_path, wrapper_paths, cache_file):
 
     # Check if cache file exists and has the value
     cache = json.loads(cache_file.read_text())
-    assert cache["resnet18_context_False"] == 8
+    assert 8 in cache.values()
 
     # Second run: should use cached value 8 without retry
     result2 = run_wrapper(wrapper_paths["wrapper"], model_dir)
-    assert "Using cached batch size 8 for resnet18_context_False" in result2.stdout
+    assert "Using cached batch size 8" in result2.stdout
     assert "Success with batch size 8" in result2.stdout
     assert "Retrying" not in result2.stdout
 
     # Third run: different backbone, should NOT use the cached value for resnet18
     model_dir_2 = create_model_dir(tmp_path, "other_model", "heatmap", backbone="resnet34")
     result3 = run_wrapper(wrapper_paths["wrapper"], model_dir_2, ["--initial_batch_size", "8"])
-    assert "Using cached batch size 8 for resnet18_context_False" not in result3.stdout
+    assert "Using cached batch size" not in result3.stdout
+
+
+# --- Without CUDA (#224) ---------------------------------------------------------
+
+def create_multiview_model_dir(tmp_path, name, n_views, backbone="vits_dino"):
+    model_dir = tmp_path / name
+    model_dir.mkdir()
+    views = ", ".join(f"view{i}" for i in range(n_views))
+    (model_dir / "config.yaml").write_text(
+        f"data:\n  view_names: [{views}]\n"
+        f"model:\n  model_type: heatmap_multiview_transformer\n  backbone: {backbone}\n"
+    )
+    return str(model_dir)
+
+
+def test_cpu_memory_error_retries_with_a_smaller_batch(tmp_path, wrapper_paths):
+    model_dir = create_model_dir(tmp_path, "cpu_model", "heatmap")
+    result = run_wrapper(
+        wrapper_paths["wrapper"], model_dir,
+        ["--accelerator", "cpu", "--initial_batch_size", "16", "--oom_kind", "cpu"],
+    )
+    assert "--batch_size 16" in result.stdout
+    assert "Retrying with batch size 8" in result.stdout
+    assert "Success with batch size 8" in result.stdout
+    assert result.returncode == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL is POSIX-only")
+def test_killed_by_the_os_retries_with_a_smaller_batch(tmp_path, wrapper_paths):
+    """Linux's OOM killer and macOS end a process that runs out of memory with SIGKILL."""
+    model_dir = create_model_dir(tmp_path, "killed_model", "heatmap")
+    result = run_wrapper(
+        wrapper_paths["wrapper"], model_dir,
+        ["--accelerator", "cpu", "--initial_batch_size", "16", "--oom_kind", "killed"],
+    )
+    assert "Retrying with batch size 8" in result.stdout
+    assert "Success with batch size 8" in result.stdout
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize("n_views", [1, 6])
+def test_without_cuda_starts_at_8_frames_whatever_the_view_count(tmp_path, wrapper_paths, n_views):
+    model_dir = create_multiview_model_dir(tmp_path, f"views{n_views}", n_views)
+    result = run_wrapper(wrapper_paths["wrapper"], model_dir, ["--accelerator", "cpu"])
+    assert "--- Running prediction with batch size 8 ---" in result.stdout.splitlines()
+    assert "Retrying" not in result.stdout
+    assert result.returncode == 0
+
+
+def test_cached_size_is_per_model_and_device(tmp_path, wrapper_paths):
+    first = create_model_dir(tmp_path, "first", "heatmap", backbone="vits_dino")
+    result = run_wrapper(
+        wrapper_paths["wrapper"], first, ["--accelerator", "gpu", "--initial_batch_size", "4"]
+    )
+    assert "Success with batch size 4" in result.stdout
+
+    # Another model with the same backbone and views: not reused.
+    second = create_model_dir(tmp_path, "second", "heatmap", backbone="vits_dino")
+    result = run_wrapper(wrapper_paths["wrapper"], second, ["--accelerator", "gpu"])
+    assert "Using cached batch size" not in result.stdout
+
+    # The same model without CUDA: not reused.
+    result = run_wrapper(wrapper_paths["wrapper"], first, ["--accelerator", "cpu"])
+    assert "Using cached batch size" not in result.stdout
+
+    # The same model with CUDA again: reused.
+    result = run_wrapper(wrapper_paths["wrapper"], first, ["--accelerator", "gpu"])
+    assert "Using cached batch size 4" in result.stdout
+
+
+@pytest.mark.parametrize("backbone", ["vitb_dinov3", "vits_dinov3"])
+def test_vit_on_gpu_starts_at_32_and_a_typed_size_is_used_as_typed(tmp_path, wrapper_paths, backbone):
+    model_dir = create_model_dir(tmp_path, "big", "heatmap", backbone=backbone)
+    result = run_wrapper(wrapper_paths["wrapper"], model_dir, ["--accelerator", "gpu"])
+    assert "--- Running prediction with batch size 32 ---" in result.stdout.splitlines()
+
+    result = run_wrapper(
+        wrapper_paths["wrapper"], model_dir, ["--accelerator", "gpu", "--initial_batch_size", "64"]
+    )
+    assert "--- Running prediction with batch size 64 ---" in result.stdout.splitlines()
+
+
+def test_a_vit_detector_starts_a_convnet_pose_model_at_32_on_gpu(tmp_path, wrapper_paths):
+    """With --detector LP runs both models together, with one --batch_size."""
+    pose = create_model_dir(tmp_path, "pose", "heatmap", backbone="resnet50")
+    det = create_model_dir(tmp_path, "det", "heatmap", backbone="vitb_dinov3")
+    result = run_wrapper(
+        wrapper_paths["wrapper"], pose, ["--accelerator", "gpu", "--detector", det]
+    )
+    assert "--- Running prediction with batch size 32 ---" in result.stdout.splitlines()

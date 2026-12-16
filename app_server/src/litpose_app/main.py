@@ -48,6 +48,7 @@ from .train_scheduler import _train_scheduler_process_target
 from .utils.check_for_upgrade import check_for_upgrade
 from .utils.file_response import file_response
 from .utils.gpu_lock import clear_stale_gpu_task
+from .utils.process_tree import stop_process_tree
 
 ## Setup logging
 logging.basicConfig(
@@ -89,6 +90,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Warm up anipose in the background (first run is ~1-2s slow).
     asyncio.create_task(anyio.to_thread.run_sync(warm_up_anipose))
+    # Ask LP once whether there is CUDA, for Run inference's "Frames at a time" (~3 s).
+    asyncio.create_task(anyio.to_thread.run_sync(inference.server_accelerator))
 
     # Clear stale GPU lock info on startup if the OS lock is free.
     # This covers any task type (inference, training) that might have survived
@@ -106,11 +109,27 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             target=_train_scheduler_process_target, daemon=True
         )
         _train_scheduler_process.start()
+        app.state.train_scheduler_process = _train_scheduler_process
         logger.info(f"Started train scheduler process [{_train_scheduler_process.pid}]")
     except Exception:
         logger.exception("Failed to start train scheduler process")
 
     yield  # Application is now ready to receive requests
+
+    # Stop what the server started (#217): running inference, then the scheduler,
+    # which stops its training and marks the run FAILED with a reason.
+    await anyio.to_thread.run_sync(_stop_background_processes, app)
+
+
+def _stop_background_processes(app: FastAPI) -> None:
+    """Stop inference subprocesses and the train scheduler with all their children."""
+    inference.cancel_all_inference_tasks()
+    proc = getattr(app.state, "train_scheduler_process", None)
+    if proc is not None and proc.is_alive():
+        logger.info(f"Stopping train scheduler process [{proc.pid}]")
+        # Long enough for the scheduler to stop its own training (up to ~20 s).
+        stop_process_tree(proc.pid, timeout=30)
+        proc.join(timeout=5)
 
 
 app = FastAPI(lifespan=lifespan)

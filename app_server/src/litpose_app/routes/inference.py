@@ -17,10 +17,11 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import psutil
 import yaml
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import cropzoom, deps
 from ..calibration_paths import calibration_for_session
@@ -29,7 +30,9 @@ from ..deps import ProjectInfoGetter
 from ..ignored_video_dirs import ignored_video_dirs
 from ..paths.project_videos import iter_project_mp4s
 from ..session_view import session_of
+from ..utils import predict_batch
 from ..utils.gpu_lock import gpu_lock_blocking, read_gpu_task
+from ..utils.process_tree import stop_process_tree
 from .validate_files import calibration_file_issues
 
 logger = logging.getLogger(__name__)
@@ -518,7 +521,9 @@ def _run_eks_step(task_id: str, step: InferStep) -> str:
     return _EksResult.OK
 
 
-def _start_batch_inference_background(task_id: str, plan: InferPlan, project_key: str) -> Future:
+def _start_batch_inference_background(
+    task_id: str, plan: InferPlan, project_key: str, frames_at_a_time: int | None = None
+) -> Future:
     """Submit the inference plan to the thread pool, acquiring the GPU lock before each run."""
     with _status_lock:
         fut = _futures_by_task.get(task_id)
@@ -539,7 +544,7 @@ def _start_batch_inference_background(task_id: str, plan: InferPlan, project_key
                 set_status(task_id, status=InferenceStatus.RUNNING)
                 for line in plan.blocked:
                     _append_log(task_id, f"[warning] {line}")
-                _run_steps(task_id, steps, total)
+                _run_steps(task_id, steps, total, frames_at_a_time)
         except Exception as e:
             with _status_lock:
                 if task_id in _cancel_requests:
@@ -559,9 +564,16 @@ def _is_cancelled(task_id: str) -> bool:
         return task_id in _cancel_requests
 
 
-def _run_steps(task_id: str, steps: list[InferStep], total: int) -> None:
-    """Execute each inference step in order, logging progress and collecting errors."""
+def _run_steps(
+    task_id: str, steps: list[InferStep], total: int, frames_at_a_time: int | None = None
+) -> None:
+    """Execute each inference step in order, logging progress and collecting errors.
+
+    ``frames_at_a_time`` is where every predict starts (the wrapper still halves it on a
+    memory error); without it each model starts at its automatic value.
+    """
     errors: list[str] = []
+    accelerator: str | None = None
     # Nonlinear EKS model name → sessions it skipped for lack of a calibration file.
     no_calibration: dict[str, list[str]] = {}
     for i, step in enumerate(steps):
@@ -587,6 +599,14 @@ def _run_steps(task_id: str, steps: list[InferStep], total: int) -> None:
                 "--skip_viz",
                 *step.predict_args,
             ]
+            # The server's answer, so the wrapper doesn't import torch to ask again.
+            if accelerator is None:
+                # Once per run, not per step: a check that keeps failing would make
+                # every step wait for it.
+                accelerator = server_accelerator()
+            cmd += ["--accelerator", accelerator]
+            if frames_at_a_time is not None:
+                cmd += ["--initial_batch_size", str(frames_at_a_time)]
             ret = _run_subprocess_with_logging(task_id, cmd)
             if ret != 0:
                 if _is_cancelled(task_id):
@@ -662,6 +682,8 @@ class InferTaskRequest(BaseModel):
     sessions: list[str]
     videoRelativePaths: list[str] = []
     force: bool = False
+    # "Frames at a time" from Run inference; None: each model's automatic value.
+    framesAtATime: int | None = Field(default=None, ge=1)
 
 
 class ResolveRequest(BaseModel):
@@ -713,7 +735,7 @@ def start_inference_task(
         force=req.force,
     )
     task_id = str(uuid.uuid4())
-    _start_batch_inference_background(task_id, plan, req.projectKey)
+    _start_batch_inference_background(task_id, plan, req.projectKey, req.framesAtATime)
     return {"taskId": task_id, "status": "ACCEPTED"}
 
 
@@ -728,12 +750,31 @@ def cancel_inference_task(taskId: str) -> dict:
         _cancel_requests.add(taskId)
         st.status = InferenceStatus.CANCELLED
         proc = _active_procs_by_task.get(taskId)
-    if proc is not None:
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        # Pin the helper's identity (PID and start time) while it still runs, so a PID
+        # the OS hands to another process after the helper exits is never signalled.
+        target = _running_process(proc)
+    if target is not None:
+        # Stop the wrapper and the litpose predict it started (#223).
+        stop_process_tree(target)
     return {"ok": True}
+
+
+def _running_process(proc: subprocess.Popen | None) -> psutil.Process | None:
+    """The psutil handle of a helper that has not exited, else None."""
+    if proc is None or proc.poll() is not None:
+        return None
+    try:
+        return psutil.Process(proc.pid)
+    except psutil.NoSuchProcess:
+        return None
+
+
+def cancel_all_inference_tasks() -> None:
+    """Cancel every unfinished inference task and stop its processes (server shutdown)."""
+    with _status_lock:
+        task_ids = list(_status_by_task)
+    for task_id in task_ids:
+        cancel_inference_task(task_id)
 
 
 @router.get("/app/v0/inference/task/active")
@@ -837,4 +878,59 @@ def resolve_inference(
             except ValueError:
                 run["member_of"] = str(step.member_of)
         runs.append(run)
-    return {"runs": runs, "skipped_count": plan.skipped_count, "blocked": plan.blocked}
+    return {
+        "runs": runs,
+        "skipped_count": plan.skipped_count,
+        "blocked": plan.blocked,
+        "framesAtATime": automatic_frames_at_a_time(plan),
+    }
+
+
+_accelerator: str | None = None
+_accelerator_lock = threading.Lock()
+
+
+def server_accelerator() -> str:
+    """'gpu' or 'cpu' as LP sees this machine, asked in a subprocess so the server does
+    not import torch. One caller asks while the others wait for its answer, and the answer
+    is kept. A failed check is not kept: it answers 'cpu' (the smaller, safer start) and
+    the next caller asks again."""
+    global _accelerator
+    with _accelerator_lock:
+        if _accelerator is not None:
+            return _accelerator
+        code = "from litpose_app.utils.predict_batch import detect_accelerator; print(detect_accelerator())"
+        try:
+            out = subprocess.run(
+                [sys.executable, "-c", code], capture_output=True, text=True, timeout=300
+            ).stdout.strip().splitlines()
+            if out and out[-1] in ("gpu", "cpu"):
+                _accelerator = out[-1]
+                return _accelerator
+            logger.warning("Could not detect the accelerator: %r", out[-1:] or "no output")
+        except Exception:
+            logger.exception("Could not detect the accelerator")
+        return "cpu"
+
+
+def automatic_frames_at_a_time(plan: InferPlan) -> int | None:
+    """Prefill for "Frames at a time": the smallest automatic value among the models that
+    will predict, so none starts above what worked for it. None when nothing predicts."""
+    runs = {
+        (s.model_dir, _detector_of(s.predict_args))
+        for s in plan.steps
+        if s.kind in ("normal", "member")
+    }
+    if not runs:
+        return None
+    accelerator = server_accelerator()
+    return min(predict_batch.automatic_batch_size(accelerator, m, det) for m, det in runs)
+
+
+def _detector_of(predict_args: list[str]) -> str | None:
+    """The detector dir a crop-and-zoom step passes to litpose predict, if any."""
+    if "--detector" in predict_args:
+        i = predict_args.index("--detector")
+        if i + 1 < len(predict_args):
+            return predict_args[i + 1]
+    return None

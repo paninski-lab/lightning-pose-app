@@ -1,0 +1,202 @@
+"""Stopping the server stops the training it started, and stale runs get a reason (#217).
+
+These run the real train scheduler process against a temporary LP_SYSTEM_DIR, with a
+fake ``litpose`` on PATH that starts a child and sleeps.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import psutil
+import pytest
+from fastapi.testclient import TestClient
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is POSIX-only")
+
+# Fake `litpose train`: starts a child, writes both PIDs, then waits. With
+# FAKE_SLOW_EXIT set it takes 3 s to exit on SIGINT/SIGTERM, as real training can.
+FAKE_LITPOSE = f"""#!{sys.executable}
+import os, signal, subprocess, sys, time
+if os.environ.get("FAKE_SLOW_EXIT"):
+    def _slow(*_):
+        time.sleep(3)
+        os._exit(1)
+    signal.signal(signal.SIGINT, _slow)
+    signal.signal(signal.SIGTERM, _slow)
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+open("train_pids.txt", "w").write(f"{{os.getpid()}} {{child.pid}}")
+child.wait()
+"""
+
+RUNNING = ("STARTING", "STARTED", "PREPARING_CROPS", "TRAINING", "EVALUATING")
+
+
+def _wait_for(predicate, timeout: float = 20.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _gone(pid: int) -> bool:
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+def _kill_leftovers(pids: list[int]) -> None:
+    for pid in pids:
+        if not _gone(pid):
+            psutil.Process(pid).kill()
+
+
+def _status(model_dir: Path) -> dict:
+    return json.loads((model_dir / "train_status.json").read_text())
+
+
+@pytest.fixture
+def scheduler_env(tmp_path, monkeypatch, override_config, register_project):
+    """A project with one PENDING model, and env that points a scheduler at it."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "litpose"
+    fake.write_text(FAKE_LITPOSE)
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("LP_SYSTEM_DIR", str(override_config.LP_SYSTEM_DIR))
+    src = Path(__file__).resolve().parent.parent / "src"
+    monkeypatch.setenv("PYTHONPATH", f"{src}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
+
+    data_dir = register_project(f"proj-{uuid.uuid4().hex[:8]}")
+    model_dir = data_dir / "models" / "m1"
+    model_dir.mkdir(parents=True)
+    (model_dir / "config.yaml").write_text("model:\n  backbone: resnet50\n")
+    return model_dir
+
+
+def _start_scheduler() -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-m", "litpose_app.train_scheduler"])
+
+
+def _training_pids(model_dir: Path) -> list[int]:
+    pid_file = model_dir / "train_pids.txt"
+    assert _wait_for(lambda: pid_file.exists() and pid_file.read_text().strip()), (
+        f"training never started: {_status(model_dir)}"
+    )
+    return [int(p) for p in pid_file.read_text().split()]
+
+
+@posix_only
+def test_sigterm_to_scheduler_stops_training_and_records_why(scheduler_env):
+    model_dir = scheduler_env
+    (model_dir / "train_status.json").write_text(json.dumps({"status": "PENDING"}))
+    scheduler = _start_scheduler()
+    pids: list[int] = []
+    try:
+        pids = _training_pids(model_dir)
+        scheduler.send_signal(signal.SIGTERM)
+        scheduler.wait(timeout=30)
+
+        assert all(_gone(p) for p in pids), "training still running after the scheduler stopped"
+        status = _status(model_dir)
+        assert status["status"] == "FAILED"
+        assert status["error"]
+    finally:
+        _kill_leftovers([scheduler.pid, *pids])
+
+
+@posix_only
+def test_ctrl_c_then_server_sigterm_still_records_why(scheduler_env, monkeypatch):
+    """Ctrl-C reaches the scheduler and training; the server's shutdown then sends the
+    scheduler SIGTERM while it is still waiting for training to exit."""
+    monkeypatch.setenv("FAKE_SLOW_EXIT", "1")
+    model_dir = scheduler_env
+    (model_dir / "train_status.json").write_text(json.dumps({"status": "PENDING"}))
+    scheduler = _start_scheduler()
+    pids: list[int] = []
+    try:
+        pids = _training_pids(model_dir)
+        os.kill(pids[0], signal.SIGINT)
+        scheduler.send_signal(signal.SIGINT)
+        time.sleep(0.3)
+        scheduler.send_signal(signal.SIGTERM)
+        scheduler.wait(timeout=30)
+
+        status = _status(model_dir)
+        assert status["status"] == "FAILED"
+        assert status["error"]
+    finally:
+        _kill_leftovers([scheduler.pid, *pids])
+
+
+def test_run_left_running_is_marked_failed_with_a_reason_on_next_start(scheduler_env):
+    model_dir = scheduler_env
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    (model_dir / "train_status.json").write_text(
+        json.dumps({"status": "TRAINING", "pid": dead.pid, "progress": {"completed": 7, "total": 300}})
+    )
+    # Left by a write that was interrupted; it must not block the next one.
+    (model_dir / "train_status.tmp").write_text("{")
+    scheduler = _start_scheduler()
+    try:
+        assert _wait_for(lambda: _status(model_dir)["status"] not in RUNNING)
+        status = _status(model_dir)
+        assert status["status"] == "FAILED"
+        assert status["error"]
+        # How far it got is kept.
+        assert status["pid"] == dead.pid
+        assert status["progress"] == {"completed": 7, "total": 300}
+    finally:
+        scheduler.kill()
+        scheduler.wait()
+
+
+def test_server_shutdown_stops_scheduler_training_and_inference(scheduler_env, tmp_path):
+    from litpose_app.main import app
+    from litpose_app.routes import inference
+
+    model_dir = scheduler_env
+    (model_dir / "train_status.json").write_text(json.dumps({"status": "PENDING"}))
+
+    infer_pid_file = tmp_path / "infer_child.pid"
+    infer_cmd = [
+        sys.executable,
+        "-c",
+        "import subprocess, sys\n"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        f"open({str(infer_pid_file)!r}, 'w').write(str(c.pid))\n"
+        "c.wait()\n",
+    ]
+    task_id = str(uuid.uuid4())
+    pids: list[int] = []
+    with TestClient(app):
+        scheduler_pid = app.state.train_scheduler_process.pid
+        pids.append(scheduler_pid)
+        inference.set_status(task_id, status=inference.InferenceStatus.RUNNING)
+        runner = threading.Thread(
+            target=inference._run_subprocess_with_logging, args=(task_id, infer_cmd), daemon=True
+        )
+        runner.start()
+        assert _wait_for(lambda: infer_pid_file.exists() and infer_pid_file.read_text().strip())
+        pids.append(int(infer_pid_file.read_text()))
+        pids.extend(_training_pids(model_dir))
+    try:
+        assert all(_gone(p) for p in pids), [p for p in pids if not _gone(p)]
+        if sys.platform != "win32":
+            # Windows terminate skips the scheduler's cleanup; the next start marks it.
+            assert _status(model_dir)["status"] == "FAILED"
+    finally:
+        _kill_leftovers(pids)

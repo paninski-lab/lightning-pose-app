@@ -1,4 +1,5 @@
-"""Wrapper around litpose predict that retries with a smaller batch size on CUDA OOM.
+"""Wrapper around litpose predict that retries with a smaller batch size when it runs
+out of memory: a CUDA or CPU allocation error, or the OS killing it (#224).
 
 The batch size goes in LP's ``--batch_size``, which LP accepts with ``--detector``
 (``--overrides`` it refuses there).
@@ -7,93 +8,74 @@ The batch size goes in LP's ``--batch_size``, which LP accepts with ``--detector
 from __future__ import annotations
 
 import argparse
-import json
 import os
+import signal
 import subprocess
 import sys
 
-# Batch size that last worked, per backbone and context flag. Tests point
-# LITPOSE_PREDICT_BATCH_SIZE_CACHE at their own file so real runs don't affect them.
-CACHE_FILE = (
-    os.environ.get("LITPOSE_PREDICT_BATCH_SIZE_CACHE")
-    or "/tmp/litpose_predict_batch_size_cache.json"
+from litpose_app.utils.predict_batch import (
+    automatic_batch_size,
+    cached_batch_size,
+    detect_accelerator,
+    save_batch_size,
 )
 
-def load_cache() -> dict:
-    """Load the batch-size cache from disk, returning an empty dict on any error."""
-    if os.path.exists(CACHE_FILE):
-        try:
-            with open(CACHE_FILE) as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    return {}
+# What litpose predict prints when an allocation fails: CUDA, then CPU (PyTorch's
+# allocator on Linux/macOS and on Windows, then Python's own MemoryError).
+OOM_MARKERS = (
+    "CUDA out of memory",
+    "DefaultCPUAllocator: can't allocate memory",
+    "DefaultCPUAllocator: not enough memory",
+    "MemoryError",
+)
 
-def save_to_cache(key: str, value: int) -> None:
-    """Persist a key/value pair to the batch-size cache on disk."""
-    cache = load_cache()
-    cache[key] = value
-    try:
-        with open(CACHE_FILE, "w") as f:
-            json.dump(cache, f)
-    except Exception as e:
-        print(f"Warning: Could not save cache to {CACHE_FILE}: {e}")
+
+def detector_arg(litpose_args: list[str]) -> str | None:
+    """The crop-and-zoom detector dir given to litpose predict with --detector, if any."""
+    for i, arg in enumerate(litpose_args):
+        if arg == "--detector" and i + 1 < len(litpose_args):
+            return litpose_args[i + 1]
+        if arg.startswith("--detector="):
+            return arg.split("=", 1)[1]
+    return None
+
+
+def _killed_by_os(ret_code: int) -> bool:
+    """Linux's OOM killer and macOS end a process that runs out of memory with SIGKILL."""
+    sigkill = getattr(signal, "SIGKILL", None)
+    return sigkill is not None and ret_code == -sigkill
+
 
 def main() -> None:
-    """Run litpose predict, halving the batch size and retrying on CUDA OOM until success."""
+    """Run litpose predict, halving the batch size and retrying on out-of-memory until success."""
     # Use parse_known_args to separate wrapper-specific args from litpose args
-    parser = argparse.ArgumentParser(description="Wrapper for litpose predict to handle CUDA OOM.")
+    parser = argparse.ArgumentParser(description="Wrapper for litpose predict to handle out of memory.")
     parser.add_argument("--fake", action="store_true", help="Use fake_predict.py instead of litpose")
     parser.add_argument("--initial_batch_size", type=int, help="Initial batch size")
+    parser.add_argument(
+        "--accelerator", choices=["gpu", "cpu"],
+        help="The device, as the server detected it. Without it the wrapper asks LP "
+        "itself, which imports torch (for running the wrapper by hand).",
+    )
 
     # The rest of the arguments will be passed to litpose predict
     args, litpose_args = parser.parse_known_args()
 
     fake = args.fake
 
-    # Identify model_dir to determine the cache key
-    model_dir_path = None
-    for arg in litpose_args:
-        if not arg.startswith("-"):
-            model_dir_path = arg
-            break
+    # The model dir is the first positional litpose argument; the cache is per model.
+    model_dir_path = next((arg for arg in litpose_args if not arg.startswith("-")), None)
+    detector_dir = detector_arg(litpose_args)
+    accelerator = args.accelerator or detect_accelerator()
 
-    backbone = "unknown"
-    is_context = False
-
-    if model_dir_path:
-        config_path = os.path.join(model_dir_path, "config.yaml")
-        if os.path.exists(config_path):
-            try:
-                import yaml
-                with open(config_path) as f:
-                    config = yaml.safe_load(f)
-
-                # Check for backbone
-                backbone = config.get("model", {}).get("backbone", "unknown")
-
-                # Check for context model
-                model_type = config.get("model", {}).get("model_type", "")
-                if isinstance(model_type, str) and model_type.endswith("_mhcrnn"):
-                    is_context = True
-                    print("--- Detected context model ---")
-            except ImportError:
-                print("Warning: 'yaml' module not found; batch sizes are cached as 'unknown'.")
-            except Exception as e:
-                print(f"Warning: Could not read config.yaml at {config_path}: {e}")
-
-    cache_key = f"{backbone}_context_{is_context}"
-
-    # Starting batch size
     if args.initial_batch_size is not None:
         batch_size = args.initial_batch_size
     else:
-        cache = load_cache()
-        if cache_key in cache:
-            batch_size = cache[cache_key]
-            print(f"--- Using cached batch size {batch_size} for {cache_key} ---")
-        else:
-            batch_size = 96
+        batch_size = automatic_batch_size(accelerator, model_dir_path or "", detector_dir)
+        if accelerator != "gpu":
+            print(f"--- No CUDA GPU: starting with batch size {batch_size} ---")
+        elif model_dir_path and cached_batch_size(accelerator, model_dir_path) == batch_size:
+            print(f"--- Using cached batch size {batch_size} for this model ---")
 
     while batch_size >= 1:
         # Construct the command
@@ -126,7 +108,7 @@ def main() -> None:
         for line in iter(process.stdout.readline, ''):
             print(line, end="", flush=True)
             output_log.append(line)
-            if "CUDA out of memory" in line:
+            if any(marker in line for marker in OOM_MARKERS):
                 oom_detected = True
 
         process.wait()
@@ -134,11 +116,18 @@ def main() -> None:
 
         if ret_code == 0:
             print(f"--- Success with batch size {batch_size} ---")
-            save_to_cache(cache_key, batch_size)
+            if model_dir_path:
+                save_batch_size(accelerator, model_dir_path, batch_size)
             sys.exit(0)
 
+        if _killed_by_os(ret_code):
+            print(f"\n!!! Prediction was killed by the system with batch size {batch_size}, "
+                  "most likely for lack of memory !!!")
+            oom_detected = True
+        elif oom_detected:
+            print(f"\n!!! Detected out of memory with batch size {batch_size} !!!")
+
         if oom_detected:
-            print(f"\n!!! Detected CUDA out of memory with batch size {batch_size} !!!")
             batch_size //= 2
             if batch_size < 1:
                 print("Error: Batch size reduced to 0, still failing.")

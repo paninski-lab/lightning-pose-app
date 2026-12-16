@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import signal
 import sys
 
 
@@ -14,6 +16,10 @@ def main() -> None:
     parser.add_argument("video_paths", nargs="*", help="Paths to video files")
     parser.add_argument("--skip_viz", action="store_true", help="Skip visualization")
     parser.add_argument("--batch_size", type=int, default=64)
+    parser.add_argument(
+        "--oom_kind", choices=["cuda", "cpu", "killed"], default="cuda",
+        help="How running out of memory shows: CUDA error, CPU allocator error, or SIGKILL",
+    )
 
     args, unknown = parser.parse_known_args()
     batch_size = args.batch_size
@@ -26,6 +32,12 @@ def main() -> None:
         sys.exit(1)
 
     # Simulate CUDA OOM if batch size is too large
+    if batch_size > 8 and args.oom_kind == "cpu":
+        print("RuntimeError: [enforce fail at alloc_cpu.cpp:117] data. DefaultCPUAllocator: can't allocate memory: you tried to allocate 3221225472 bytes. Error code 12 (Cannot allocate memory)")
+        sys.exit(1)
+    if batch_size > 8 and args.oom_kind == "killed":
+        sys.stdout.flush()
+        os.kill(os.getpid(), signal.SIGKILL)
     if batch_size > 8:
         print("Error: CUDA out of memory. Tried to allocate 2.45 GiB (GPU 0; 8.00 GiB total capacity; 5.67 GiB already allocated; 1.23 GiB free; 5.70 GiB reserved in total by PyTorch)")
         sys.exit(1)

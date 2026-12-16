@@ -724,6 +724,7 @@ export class SessionService {
     models: string[],
     sessions: string[],
     videoRelativePaths: string[] = [],
+    framesAtATime: number | null = null,
   ): Promise<{ taskId: string }> {
     const projectKey = this.getProjectKeyOrThrow();
     return firstValueFrom(
@@ -732,6 +733,7 @@ export class SessionService {
         models,
         sessions,
         videoRelativePaths,
+        framesAtATime,
       }),
     );
   }
@@ -875,6 +877,8 @@ export interface ResolveInferenceResponse {
   skipped_count: number;
   /** Models that can't run now, with the reason. */
   blocked?: string[];
+  /** Automatic "Frames at a time" for these models; null when none predicts. */
+  framesAtATime?: number | null;
 }
 
 export interface CropSizeSuggestion {
