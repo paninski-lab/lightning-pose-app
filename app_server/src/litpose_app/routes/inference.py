@@ -29,10 +29,13 @@ from ..datatypes import Project
 from ..deps import ProjectInfoGetter
 from ..ignored_video_dirs import ignored_video_dirs
 from ..paths.project_videos import iter_project_mp4s
+from ..pretrained_model import read_pretrained
+from ..rootconfig import RootConfig
 from ..session_view import session_of
 from ..utils import predict_batch
 from ..utils.gpu_lock import gpu_lock_blocking, read_gpu_task
 from ..utils.process_tree import stop_process_tree
+from .pretrained import CATALOG, accepted_licenses, license_problem
 from .validate_files import calibration_file_issues
 
 logger = logging.getLogger(__name__)
@@ -158,10 +161,11 @@ def _get_logs(task_id: str, from_offset: int = 0) -> list[str]:
 # Subprocess helper
 # -----------------------------
 
-def _run_subprocess_with_logging(task_id: str, cmd: list[str]) -> int:
+def _run_subprocess_with_logging(task_id: str, cmd: list[str], cwd: str | None = None) -> int:
     """Run a subprocess, capturing stdout/stderr into the task log buffer. Returns exit code."""
     proc = subprocess.Popen(
         cmd,
+        cwd=cwd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -209,6 +213,7 @@ class InferStep:
     ensemble_config: dict = field(default_factory=dict)     # for kind='member' and 'eks'
     calibration: Path | None = None        # for nonlinear kind='eks'; None when the session has none
     predict_args: list[str] = field(default_factory=list)  # --detector ... for a crop-and-zoom model
+    pretrained_name: str | None = None     # a ready-made model: LP's published name to run
 
 
 @dataclass
@@ -259,6 +264,9 @@ def _all_view_preds_exist(model_dir: Path, session: str, view_names: list[str]) 
 
 def _is_model_completed(model_dir: Path) -> bool:
     """Return True if the model is marked as COMPLETED in its train_status.json."""
+    # A ready-made model has nothing to train.
+    if read_pretrained(model_dir) is not None:
+        return True
     status_path = model_dir / "train_status.json"
     if status_path.is_file():
         try:
@@ -282,6 +290,7 @@ def _build_infer_plan(
     sessions: list[str],
     video_relative_paths: list[str] | None = None,
     force: bool = False,
+    accepted_licenses: Collection[str] = frozenset(),
 ) -> InferPlan:
     """
     Build an ordered, skip-filtered list of inference steps.
@@ -334,7 +343,21 @@ def _build_infer_plan(
     blocked: list[str] = []
 
     def predict_args(model_dir: Path) -> list[str] | None:
-        """``--detector ...`` for a crop-and-zoom model; None (with a reason) when it can't run."""
+        """``--detector ...`` for a crop-and-zoom model, ``--output-dir`` for a ready-made one;
+        None (with a reason) when it can't run."""
+        if (name := read_pretrained(model_dir)) is not None:
+            # Only the fixed names this app offers: not LP's moving alias, not a newer model
+            # whose licence this app has never shown.
+            problem = (
+                f"{name} is not a ready-made model this version of the app knows"
+                if name not in CATALOG
+                else license_problem(set(accepted_licenses))
+            )
+            if problem:
+                if (line := f"{model_dir.name} skipped: {problem}") not in blocked:
+                    blocked.append(line)
+                return None
+            return ["--output-dir", str(model_dir)]
         try:
             cz = cropzoom.read_cropzoom(model_dir)
             problem = cz and cropzoom.detector_problem(model_base, cz.detector)
@@ -363,6 +386,7 @@ def _build_infer_plan(
                     session=session,
                     video_paths=sess_to_vids.get(session, []),
                     predict_args=args,
+                    pretrained_name=read_pretrained(model_dir),
                 ))
 
     # Pass 1 (continued): member models required by EKS models
@@ -374,6 +398,12 @@ def _build_infer_plan(
         for session in target_sessions:
             for member_dir in member_dirs:
                 if not _is_model_completed(member_dir):
+                    continue
+                if read_pretrained(member_dir) is not None:
+                    # createEksModel refuses this; only a hand-edited ensemble.yaml gets here.
+                    line = f"{member_dir.name} skipped: a ready-made model can't be an EKS member"
+                    if line not in blocked:
+                        blocked.append(line)
                     continue
                 if (member_args := predict_args(member_dir)) is None:
                     continue
@@ -564,6 +594,37 @@ def _is_cancelled(task_id: str) -> bool:
         return task_id in _cancel_requests
 
 
+def _predict_command(
+    step: InferStep, accelerator: str, frames_at_a_time: int | None = None
+) -> list[str]:
+    """``litpose predict`` (through the batch-size wrapper) for a normal or member step.
+
+    A ready-made model runs by its published name, with ``--output-dir`` (in
+    ``step.predict_args``) pointing at its folder in the project. ``accelerator`` is the
+    server's answer, so the wrapper doesn't import torch to ask again; ``frames_at_a_time``
+    is where predict starts (the wrapper still halves it on a memory error).
+    """
+    predict_wrapper = Path(__file__).parent.parent / "utils" / "inference" / "predict_wrapper.py"
+    cmd = [
+        sys.executable, str(predict_wrapper),
+        step.pretrained_name or str(step.model_dir),
+        # Absolute: a ready-made model runs inside its own folder (_predict_cwd).
+        *[str(Path(p).resolve()) for p in step.video_paths],
+        "--skip_viz",
+        *step.predict_args,
+        "--accelerator", accelerator,
+    ]
+    if frames_at_a_time is not None:
+        cmd += ["--initial_batch_size", str(frames_at_a_time)]
+    return cmd
+
+
+def _predict_cwd(step: InferStep) -> str | None:
+    """Where to run ``litpose predict``. LP takes an existing folder over a published name, so a
+    ready-made model runs inside its own project folder, which never holds a folder of its name."""
+    return str(step.model_dir) if step.pretrained_name else None
+
+
 def _run_steps(
     task_id: str, steps: list[InferStep], total: int, frames_at_a_time: int | None = None
 ) -> None:
@@ -588,26 +649,13 @@ def _run_steps(
         _append_log(task_id, f"=== {msg} ===")
 
         if step.kind in ("normal", "member"):
-            predict_wrapper = (
-                Path(__file__).parent.parent
-                / "utils" / "inference" / "predict_wrapper.py"
-            )
-            cmd = [
-                sys.executable, str(predict_wrapper),
-                str(step.model_dir),
-                *[str(p) for p in step.video_paths],
-                "--skip_viz",
-                *step.predict_args,
-            ]
-            # The server's answer, so the wrapper doesn't import torch to ask again.
+            # Once per run, not per step: a check that keeps failing would make
+            # every step wait for it.
             if accelerator is None:
-                # Once per run, not per step: a check that keeps failing would make
-                # every step wait for it.
                 accelerator = server_accelerator()
-            cmd += ["--accelerator", accelerator]
-            if frames_at_a_time is not None:
-                cmd += ["--initial_batch_size", str(frames_at_a_time)]
-            ret = _run_subprocess_with_logging(task_id, cmd)
+            ret = _run_subprocess_with_logging(
+                task_id, _predict_command(step, accelerator, frames_at_a_time), _predict_cwd(step)
+            )
             if ret != 0:
                 if _is_cancelled(task_id):
                     return
@@ -722,6 +770,7 @@ def _validate_model_paths(project: Project, model_relative_paths: list[str]) -> 
 def start_inference_task(
     req: InferTaskRequest,
     project_info_getter: ProjectInfoGetter = Depends(deps.project_info_getter),
+    root_config: RootConfig = Depends(deps.root_config),
 ) -> dict:
     """Start a background inference task and return its task ID."""
     project: Project = project_info_getter(req.projectKey)
@@ -733,6 +782,7 @@ def start_inference_task(
         req.sessions,
         video_relative_paths=req.videoRelativePaths or None,
         force=req.force,
+        accepted_licenses=accepted_licenses(root_config),
     )
     task_id = str(uuid.uuid4())
     _start_batch_inference_background(task_id, plan, req.projectKey, req.framesAtATime)
@@ -852,6 +902,7 @@ def stream_inference_task(taskId: str) -> StreamingResponse:
 def resolve_inference(
     req: ResolveRequest,
     project_info_getter: ProjectInfoGetter = Depends(deps.project_info_getter),
+    root_config: RootConfig = Depends(deps.root_config),
 ) -> dict:
     """Preview which inference steps would execute for a given request."""
     project: Project = project_info_getter(req.projectKey)
@@ -863,6 +914,7 @@ def resolve_inference(
         req.sessions,
         video_relative_paths=req.videoRelativePaths or None,
         force=False,
+        accepted_licenses=accepted_licenses(root_config),
     )
     model_base = Path(project.paths.model_dir)
     runs = []
@@ -917,14 +969,22 @@ def automatic_frames_at_a_time(plan: InferPlan) -> int | None:
     """Prefill for "Frames at a time": the smallest automatic value among the models that
     will predict, so none starts above what worked for it. None when nothing predicts."""
     runs = {
-        (s.model_dir, _detector_of(s.predict_args))
+        (s.pretrained_name or s.model_dir, _detector_of(s.predict_args))
         for s in plan.steps
         if s.kind in ("normal", "member")
     }
     if not runs:
         return None
     accelerator = server_accelerator()
-    return min(predict_batch.automatic_batch_size(accelerator, m, det) for m, det in runs)
+    return min(
+        predict_batch.automatic_batch_size(
+            accelerator, m, det,
+            # A ready-made model not downloaded here yet: the server never fetches its
+            # config, but the app knows its backbone kind.
+            vit_if_unknown=isinstance(m, str) and CATALOG.get(m, {}).get("vit", False),
+        )
+        for m, det in runs
+    )
 
 
 def _detector_of(predict_args: list[str]) -> str | None:

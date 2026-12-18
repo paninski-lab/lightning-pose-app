@@ -1,6 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
-import { provideHttpClientTesting } from '@angular/common/http/testing';
+import {
+  HttpTestingController,
+  provideHttpClientTesting,
+} from '@angular/common/http/testing';
 import { BehaviorSubject } from 'rxjs';
 
 import { SessionService } from './session.service';
@@ -97,5 +100,52 @@ describe('SessionService session/view grouping', () => {
         .getPredictionFilesForSession('trial_cam10')
         .map((p) => p.viewName),
     ).toEqual(['unknown']);
+  });
+
+  it('lists the keypoints of every model, reading only the start of each file', async () => {
+    setUp([]);
+    rpcPaths = [
+      'mine/video_preds/s1.csv',
+      'mine/video_preds/s2.csv',
+      'mightymouse-v14-base/video_preds/s1.csv',
+    ];
+    const header = (kps: string[]) =>
+      [
+        ['scorer', ...kps.flatMap(() => ['m', 'm', 'm'])],
+        ['bodyparts', ...kps.flatMap((k) => [k, k, k])],
+        ['coords', ...kps.flatMap(() => ['x', 'y', 'likelihood'])],
+        ['0', ...kps.flatMap(() => ['1', '2', '0.9'])],
+      ]
+        .map((r) => r.join(','))
+        .join('\n');
+    const http = TestBed.inject(HttpTestingController);
+    const done = service.loadPredictionIndex();
+    // One file per model is read for its keypoint names.
+    await new Promise((r) => setTimeout(r));
+    // Only the start of each file is asked for; the reply may cut the last line short.
+    const mine = http.expectOne(
+      '/app/v0/files//models/mine/video_preds/s1.csv',
+    );
+    expect(mine.request.headers.get('Range')).toMatch(/^bytes=0-\d+$/);
+    mine.flush(header(['nose', 'tail']).slice(0, -4), {
+      status: 206,
+      statusText: 'Partial',
+    });
+    const mm = http.expectOne(
+      '/app/v0/files//models/mightymouse-v14-base/video_preds/s1.csv',
+    );
+    expect(mm.request.headers.get('Range')).toMatch(/^bytes=0-\d+$/);
+    mm.flush(header(['nose_tip', 'ear_tip_left', 'nose'])); // a server may send it all
+    await done;
+    http.verify();
+    const projectInfo = TestBed.inject(ProjectInfoService) as unknown as {
+      setAllKeypoints: jasmine.Spy;
+    };
+    expect(projectInfo.setAllKeypoints).toHaveBeenCalledWith([
+      'nose',
+      'tail',
+      'nose_tip',
+      'ear_tip_left',
+    ]);
   });
 });

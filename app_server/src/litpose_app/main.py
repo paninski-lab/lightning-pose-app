@@ -93,6 +93,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Ask LP once whether there is CUDA, for Run inference's "Frames at a time" (~3 s).
     asyncio.create_task(anyio.to_thread.run_sync(inference.server_accelerator))
 
+    # Ask LP about its ready-made models now (a separate process that loads torch),
+    # so the Models page doesn't wait for it.
+    pretrained.warm_up()
+
     # Clear stale GPU lock info on startup if the OS lock is free.
     # This covers any task type (inference, training) that might have survived
     # a crash but is no longer actually running.
@@ -122,8 +126,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 def _stop_background_processes(app: FastAPI) -> None:
-    """Stop inference subprocesses and the train scheduler with all their children."""
+    """Stop inference subprocesses, LP helpers (a ready-made model's download) and the
+    train scheduler, with all their children."""
     inference.cancel_all_inference_tasks()
+    pretrained.stop_helpers()
     proc = getattr(app.state, "train_scheduler_process", None)
     if proc is not None and proc.is_alive():
         logger.info(f"Stopping train scheduler process [{proc.pid}]")
@@ -143,6 +149,7 @@ from .routes import (
     inference,
     labeler,
     models,
+    pretrained,
     project,
     rename_project_files,
     rglob,
@@ -158,6 +165,7 @@ router.include_router(extract_frames.router)
 router.include_router(configs.router)
 router.include_router(config_root.router)
 router.include_router(models.router)
+router.include_router(pretrained.router)
 router.include_router(videos.router)
 router.include_router(inference.router)
 router.include_router(validate_files.router)

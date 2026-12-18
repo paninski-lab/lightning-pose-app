@@ -146,7 +146,9 @@ export class SessionService {
         // Network/SSE error – close and error out
         try {
           es.close();
-        } catch { /* ignore */ }
+        } catch {
+          /* ignore */
+        }
         subscriber.error(new Error('Transcode stream error'));
       };
       es.onmessage = onMessage;
@@ -154,7 +156,9 @@ export class SessionService {
       return () => {
         try {
           es.close();
-        } catch { /* ignore */ }
+        } catch {
+          /* ignore */
+        }
       };
     });
   }
@@ -427,14 +431,31 @@ export class SessionService {
     this.projectInfoService.setAllModels(Array.from(uniqueModels).sort());
   }
 
+  /**
+   * Keypoints of every model with predictions, in model order. Models can predict
+   * different keypoints (a ready-made model such as Mighty Mouse has its own 42), so the
+   * header of one prediction file per model is read, not only of the first file.
+   */
   private async initKeypoints() {
-    /** Gets the list of keypoints from the first CSV file */
     if (this.predictionFiles.length === 0) return;
 
-    const csvFile = await this.getPredictionFile(this.predictionFiles[0]);
-    if (!csvFile) return;
-    const allKeypoints = this.csvParser.getBodyParts(csvFile);
-    this.projectInfoService.setAllKeypoints(allKeypoints);
+    const firstFilePerModel = new Map<string, PredictionFile>();
+    for (const pf of this.predictionFiles) {
+      if (!firstFilePerModel.has(pf.modelKey)) {
+        firstFilePerModel.set(pf.modelKey, pf);
+      }
+    }
+    const csvFiles = await Promise.all(
+      [...firstFilePerModel.values()].map((pf) =>
+        this.getPredictionFileHeader(pf),
+      ),
+    );
+    const allKeypoints = new Set<string>();
+    for (const csvFile of csvFiles) {
+      if (!csvFile) continue;
+      this.csvParser.getBodyParts(csvFile).forEach((k) => allKeypoints.add(k));
+    }
+    this.projectInfoService.setAllKeypoints([...allKeypoints]);
   }
 
   /** Return all prediction files that belong to the given session key. */
@@ -445,21 +466,38 @@ export class SessionService {
     return predictionFiles;
   }
 
+  /**
+   * The three header rows (scorer, bodyparts, coords) of a prediction file, from its first
+   * bytes only; null if it does not exist. A server that ignores the range sends it all.
+   */
+  async getPredictionFileHeader(pfile: PredictionFile): Promise<string | null> {
+    const text = await this.getPredictionFile(pfile, 'bytes=0-65535');
+    return text == null ? null : text.split('\n').slice(0, 3).join('\n');
+  }
+
   /** Fetch the raw CSV text for a prediction file, returning null if it does not exist. */
-  async getPredictionFile(pfile: PredictionFile): Promise<string | null> {
+  async getPredictionFile(
+    pfile: PredictionFile,
+    range?: string,
+  ): Promise<string | null> {
     const modelDir = this.projectInfoService.projectInfo?.model_dir as string;
     // returns null if the prediction file did not exist.
 
     const src = '/app/v0/files/' + modelDir + '/' + pfile.path;
     return await firstValueFrom(
-      this.httpClient.get(src, { responseType: 'text' }).pipe(
-        catchError((error) => {
-          if (error.status === 404) {
-            return [null]; // Return null when a 404 error occurs
-          }
-          throw error; // Re-throw other errors
-        }),
-      ),
+      this.httpClient
+        .get(src, {
+          responseType: 'text',
+          headers: range ? { Range: range } : undefined,
+        })
+        .pipe(
+          catchError((error) => {
+            if (error.status === 404) {
+              return [null]; // Return null when a 404 error occurs
+            }
+            throw error; // Re-throw other errors
+          }),
+        ),
     );
   }
 
@@ -548,9 +586,7 @@ export class SessionService {
   }
 
   /** Glob baseDir for video files and return grouped sessions plus ungrouped dirs and videos. */
-  async getSessions(
-    baseDir: string,
-  ): Promise<{
+  async getSessions(baseDir: string): Promise<{
     sessions: Session[];
     ungroupedDirs: string[];
     ungroupedVideos: string[];
@@ -590,7 +626,10 @@ export class SessionService {
           viewName: view,
           videoPath: baseDir + '/' + filename,
         }));
-        const key = pathKey.split('/').at(-1)!.replace(/\.(mp4|avi)$/, '');
+        const key = pathKey
+          .split('/')
+          .at(-1)!
+          .replace(/\.(mp4|avi)$/, '');
         sessions.push({
           key,
           relativePath: pathKey,
@@ -711,6 +750,35 @@ export class SessionService {
     });
   }
 
+  /** Ready-made models LP publishes (Mighty Mouse), and whether each is downloaded. */
+  async listPretrainedModels(): Promise<PretrainedCatalog> {
+    return (await this.rpc.call(
+      'listPretrainedModels',
+      {},
+    )) as PretrainedCatalog;
+  }
+
+  /**
+   * Add a ready-made model to the current project (`models/<name>/pretrained.yaml`).
+   * `acceptLicense`: the user confirmed its licence just now. Returns the model's path.
+   */
+  async addPretrainedModel(
+    name: string,
+    acceptLicense: boolean,
+  ): Promise<string> {
+    const resp = (await this.rpc.call('addPretrainedModel', {
+      projectKey: this.getProjectKeyOrThrow(),
+      name,
+      acceptLicense,
+    })) as { modelRelativePath: string };
+    return resp.modelRelativePath;
+  }
+
+  /** Start downloading a ready-made model with LP; its licence must be confirmed. */
+  async downloadPretrainedModel(name: string): Promise<void> {
+    await this.rpc.call('downloadPretrainedModel', { name });
+  }
+
   /** Return all model entries for the current project. */
   async listModels(): Promise<ModelListResponse> {
     const resp = (await this.rpc.call('listModels', {
@@ -749,7 +817,9 @@ export class SessionService {
           subscriber.next(event);
           if (
             event.type === 'status' &&
-            (event.status === 'COMPLETED' || event.status === 'FAILED' || event.status === 'CANCELLED')
+            (event.status === 'COMPLETED' ||
+              event.status === 'FAILED' ||
+              event.status === 'CANCELLED')
           ) {
             es.close();
             subscriber.complete();
@@ -761,7 +831,9 @@ export class SessionService {
       const onError = () => {
         try {
           es.close();
-        } catch { /* ignore */ }
+        } catch {
+          /* ignore */
+        }
         subscriber.error(new Error('Inference stream error'));
       };
       es.onmessage = onMessage;
@@ -769,7 +841,9 @@ export class SessionService {
       return () => {
         try {
           es.close();
-        } catch { /* ignore */ }
+        } catch {
+          /* ignore */
+        }
       };
     });
   }
@@ -777,21 +851,28 @@ export class SessionService {
   /** Fetch the current status snapshot for an inference task by ID. */
   async getInferenceTaskStatus(taskId: string): Promise<InferenceTaskStatus> {
     return firstValueFrom(
-      this.httpClient.get<InferenceTaskStatus>(`/app/v0/inference/task/${taskId}`),
+      this.httpClient.get<InferenceTaskStatus>(
+        `/app/v0/inference/task/${taskId}`,
+      ),
     );
   }
 
   /** Return the task ID of the currently running inference task, or null if none is active. */
   async getActiveInferenceTask(): Promise<{ taskId: string | null }> {
     return firstValueFrom(
-      this.httpClient.get<{ taskId: string | null }>('/app/v0/inference/task/active'),
+      this.httpClient.get<{ taskId: string | null }>(
+        '/app/v0/inference/task/active',
+      ),
     );
   }
 
   /** Request cancellation of the inference task with the given ID. */
   async cancelInferenceTask(taskId: string): Promise<void> {
     await firstValueFrom(
-      this.httpClient.post<{ ok: boolean }>(`/app/v0/inference/task/${taskId}/cancel`, {}),
+      this.httpClient.post<{ ok: boolean }>(
+        `/app/v0/inference/task/${taskId}/cancel`,
+        {},
+      ),
     );
   }
 
@@ -803,12 +884,15 @@ export class SessionService {
   ): Promise<ResolveInferenceResponse> {
     const projectKey = this.getProjectKeyOrThrow();
     return firstValueFrom(
-      this.httpClient.post<ResolveInferenceResponse>('/app/v0/inference/resolve', {
-        projectKey,
-        models,
-        sessions,
-        videoRelativePaths,
-      }),
+      this.httpClient.post<ResolveInferenceResponse>(
+        '/app/v0/inference/resolve',
+        {
+          projectKey,
+          models,
+          sessions,
+          videoRelativePaths,
+        },
+      ),
     );
   }
 
@@ -841,11 +925,7 @@ export interface VideoTaskStatus {
 }
 
 export type InferenceStatus =
-  | 'PENDING'
-  | 'RUNNING'
-  | 'COMPLETED'
-  | 'FAILED'
-  | 'CANCELLED';
+  'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 
 /** Snapshot of an inference task's current progress and result. */
 export interface InferenceTaskStatus {
@@ -860,8 +940,7 @@ export interface InferenceTaskStatus {
 
 /** Union of status-update and log-line events emitted by the inference SSE stream. */
 export type TaskStreamEvent =
-  | ({ type: 'status' } & InferenceTaskStatus)
-  | { type: 'log'; lines: string[] };
+  ({ type: 'status' } & InferenceTaskStatus) | { type: 'log'; lines: string[] };
 
 /** One (model, session) step in an inference plan. */
 export interface InferRun {
@@ -884,4 +963,30 @@ export interface ResolveInferenceResponse {
 export interface CropSizeSuggestion {
   suggested_crop_size: number | null;
   coverage: Record<string, number>;
+}
+
+/** One ready-made model in `listPretrainedModels`. */
+export interface PretrainedModel {
+  /** Fixed published name, e.g. `mightymouse-v14-base`. */
+  name: string;
+  title: string;
+  summary: string;
+  note: string;
+  size_mb: number;
+  license_name: string;
+  license_url: string;
+  is_default: boolean;
+  downloaded: boolean;
+  downloading: boolean;
+  error: string | null;
+}
+
+export interface PretrainedCatalog {
+  /** False when the installed LP is older than 2.5.0 (no published models). */
+  available: boolean;
+  /** The licence was confirmed on this computer. */
+  license_accepted: boolean;
+  models: PretrainedModel[];
+  /** Why LP could not be asked (it failed to start); null when it answered. */
+  error?: string | null;
 }

@@ -317,8 +317,10 @@ def _fetch_all_stats(
         model_count = 0
         if model_dir and model_dir.exists():
             models = read_models_l1_from_base(model_dir, model_dir)
-            # Filter only those with config (actual models)
-            model_count = len([m for m in models if m.config is not None])
+            # Trained models with a config, plus EKS and ready-made models (as in listModels)
+            model_count = len(
+                [m for m in models if m.config is not None or m.model_kind != "normal"]
+            )
 
         return ProjectStats(
             session_count=len(session_keys),

@@ -22,6 +22,7 @@ from litpose_app.calibration_paths import project_has_calibrations
 from litpose_app.cropzoom import CropZoomConfig
 from litpose_app.datatypes import Project
 from litpose_app.deps import ProjectInfoGetter
+from litpose_app.pretrained_model import read_pretrained
 from litpose_app.project import ProjectUtil
 from litpose_app.project_deletion import model_folder_to_delete
 
@@ -83,11 +84,13 @@ class ModelListResponseEntry(BaseModel):
 
     model_name: str
     model_relative_path: str
-    model_kind: Literal['normal', 'eks'] = 'normal'
+    model_kind: Literal['normal', 'eks', 'pretrained'] = 'normal'
     config: dict | None
     ensemble_config: dict | None = None
     cropzoom_config: dict | None = None
     status: TrainStatus | None = None
+    # For model_kind 'pretrained': the published model it runs (mightymouse-v14-base).
+    pretrained_name: str | None = None
 
 
 class ListModelsResponse(BaseModel):
@@ -253,12 +256,12 @@ def list_models(
     model_dir = Path(project.paths.model_dir)
     models = read_models_l1_from_base(model_dir, model_dir)
     for m in models:
-        if m.config is None and m.model_kind != 'eks':
+        if m.config is None and m.model_kind == 'normal':
             models.extend(
                 read_models_l1_from_base(model_dir, model_dir / m.model_relative_path)
             )
 
-    models = [m for m in models if m.config is not None or m.model_kind == 'eks']
+    models = [m for m in models if m.config is not None or m.model_kind != 'normal']
 
     return ListModelsResponse(models=models)
 
@@ -278,10 +281,13 @@ def read_models_l1_from_base(
         config = None
         ensemble_config = None
         cropzoom_config = None
-        model_kind: Literal['normal', 'eks'] = 'normal'
+        model_kind: Literal['normal', 'eks', 'pretrained'] = 'normal'
         status = None
+        pretrained_name = read_pretrained(child_path)
 
-        if ensemble_path.is_file():
+        if pretrained_name is not None:
+            model_kind = 'pretrained'
+        elif ensemble_path.is_file():
             model_kind = 'eks'
             try:
                 content = ensemble_path.read_text()
@@ -313,6 +319,7 @@ def read_models_l1_from_base(
             ensemble_config=ensemble_config,
             cropzoom_config=cropzoom_config,
             status=status,
+            pretrained_name=pretrained_name,
         )
 
     paths = sorted([p for p in iter_base.iterdir() if p.is_dir()])
@@ -415,6 +422,14 @@ def create_eks_model(
             status_code=status.HTTP_409_CONFLICT,
             detail="Model already exists.",
         )
+
+    for m in request.members:
+        member_dir = project.paths.model_dir / m.id
+        if read_pretrained(member_dir) is not None or (member_dir / "ensemble.yaml").exists():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{m.id} can't be an EKS member: only trained models can.",
+            )
 
     model_dir.mkdir(parents=True, exist_ok=False)
 

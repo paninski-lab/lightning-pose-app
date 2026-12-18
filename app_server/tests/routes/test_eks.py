@@ -188,7 +188,7 @@ def test_sessions_without_calibration_are_listed_after_inference(
     steps = list(_eks_steps(_project(data_dir, ["camA", "camB"]), ["s1", "s2", "s3"]).values())
     ran: list[list[str]] = []
     monkeypatch.setattr(
-        inference, "_run_subprocess_with_logging", lambda _task, cmd: ran.append(cmd) or 0
+        inference, "_run_subprocess_with_logging", lambda _task, cmd, cwd=None: ran.append(cmd) or 0
     )
 
     task_id = "eks-no-calibration"
@@ -216,7 +216,7 @@ def test_calibration_with_other_camera_order_fails_the_session(register_project,
     steps = list(_eks_steps(_project(data_dir, ["camA", "camB"]), ["s1", "s2"]).values())
     ran: list[list[str]] = []
     monkeypatch.setattr(
-        inference, "_run_subprocess_with_logging", lambda _task, cmd: ran.append(cmd) or 0
+        inference, "_run_subprocess_with_logging", lambda _task, cmd, cwd=None: ran.append(cmd) or 0
     )
 
     task_id = "eks-camera-mismatch"
