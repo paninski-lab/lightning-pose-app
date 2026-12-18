@@ -15,7 +15,7 @@ from pydantic import BaseModel, ValidationError
 
 from litpose_app import deps
 from litpose_app.config import Config
-from litpose_app.datatypes import ProjectPaths
+from litpose_app.datatypes import ProjectConfig, ProjectPaths
 from litpose_app.deps import (
     ApplicationError,
     ProjectInfoGetter,
@@ -28,6 +28,8 @@ from litpose_app.migrations import run_migrations_for_project
 from litpose_app.paths.project_videos import iter_project_mp4s
 from litpose_app.project import ProjectUtil
 from litpose_app.project_deletion import paths_to_delete, reject_forbidden_project_paths
+from litpose_app.rootconfig import RootConfig
+from litpose_app.routes import pretrained
 from litpose_app.routes.configs import write_project_default_config
 from litpose_app.routes.models import read_models_l1_from_base
 from litpose_app.routes.validate_files import _label_header_messages, label_csv_rels
@@ -56,6 +58,9 @@ class ProjectInfo(BaseModel):
     skeleton: Any = None
     # videos* folders left on disk but skipped by the app.
     ignored_video_dirs: list[str] = []
+    # An inference-only project's pre-trained family (project.yaml ``pretrained``). Read only:
+    # set when the project is created, never changed.
+    pretrained: str | None = None
 
 
 class LabelFileStats(BaseModel):
@@ -77,6 +82,8 @@ class ProjectStats(BaseModel):
     view_names: list[str]
     model_count: int
     error: str | None = None
+    # An inference-only project's pre-trained family.
+    pretrained: str | None = None
 
 
 class ListProjectItem(BaseModel):
@@ -138,6 +145,11 @@ class CreateNewProjectRequest(BaseModel):
     model_dir: Path | None = None
     # Additional configuration to write into project.yaml (now required)
     projectInfo: ProjectInfo
+    # An inference-only project: the published model to add first (mightymouse-v14-base).
+    # Its family sets the keypoints and single view, and is recorded in project.yaml.
+    pretrainedModel: str | None = None
+    # The user confirmed the family's licence in this request.
+    acceptLicense: bool = False
 
 
 class RegisterExistingProjectRequest(BaseModel):
@@ -175,6 +187,31 @@ def _reject_underscore_view(view_names: list[str] | None) -> None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=view_underscore_message(names),
+        )
+
+
+def _reject_pretrained_changes(info: ProjectInfo, existing: ProjectConfig) -> None:
+    """``pretrained`` is set only when a project is created and never changed (an
+    inference-only project can't become a regular one, nor the reverse). An inference-only
+    project's keypoints and views come from its family and can't be edited."""
+    if "pretrained" in info.model_fields_set and info.pretrained != existing.pretrained:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Whether a project is inference only is set when it is created.",
+        )
+    if existing.pretrained is None:
+        return
+    if info.keypoint_names is not None and info.keypoint_names != existing.keypoint_names:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An inference-only project's keypoints come from its pre-trained model "
+            "and can't be changed.",
+        )
+    if info.views is not None and info.views != existing.view_names:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An inference-only project's views come from its pre-trained model "
+            "and can't be changed.",
         )
 
 
@@ -317,17 +354,21 @@ def _fetch_all_stats(
         model_count = 0
         if model_dir and model_dir.exists():
             models = read_models_l1_from_base(model_dir, model_dir)
-            # Filter only those with config (actual models)
-            model_count = len([m for m in models if m.config is not None])
+            # Trained models with a config, plus EKS and ready-made models (as in listModels)
+            model_count = len(
+                [m for m in models if m.config is not None or m.model_kind != "normal"]
+            )
 
         return ProjectStats(
             session_count=len(session_keys),
             label_file_count=len(grouped_stats),
             label_files_stats=list(grouped_stats.values()),
-            labeled_frames_count=main_label_frames,
+            # An inference-only project has nothing to label.
+            labeled_frames_count=None if project.config.pretrained else main_label_frames,
             keypoint_names=keypoints,
             view_names=views,
             model_count=model_count,
+            pretrained=project.config.pretrained,
         )
     except Exception as e:
         logger.exception("Error fetching stats for project %s", project_key)
@@ -513,9 +554,10 @@ def update_project_config(
     Updates the project's project.yaml in the model directory (data_dir) using patch semantics.
     """
     existing_project = project_info_getter(request.projectKey)
+    _reject_pretrained_changes(request.projectInfo, existing_project.config)
 
     requested_skeleton = request.projectInfo.model_dump(
-        mode="json", exclude_unset=True, exclude={"data_dir", "model_dir", "ignored_video_dirs"}
+        mode="json", exclude_unset=True, exclude={"data_dir", "model_dir", "ignored_video_dirs", "pretrained"}
     )
     if "views" in requested_skeleton:
         _reject_single_view(requested_skeleton["views"])
@@ -538,7 +580,7 @@ def update_project_config(
     )
 
     metadata_to_update = request.projectInfo.model_dump(
-        mode="json", exclude_none=True, exclude={"data_dir", "model_dir", "ignored_video_dirs"}
+        mode="json", exclude_none=True, exclude={"data_dir", "model_dir", "ignored_video_dirs", "pretrained"}
     )
     metadata_changed = len(metadata_to_update) > 0
 
@@ -564,7 +606,7 @@ def update_project_config(
 
     # Merge request settings with saved project settings (excluding path fields)
     project_yaml_dict = request.projectInfo.model_dump(
-        mode="json", exclude_none=True, exclude={"data_dir", "model_dir", "ignored_video_dirs"}
+        mode="json", exclude_none=True, exclude={"data_dir", "model_dir", "ignored_video_dirs", "pretrained"}
     )
     # Rename views to view_names
     if "views" in project_yaml_dict:
@@ -649,10 +691,26 @@ def _update_paths_if_changed(
     return target_data_dir, target_model_dir
 
 
+def _reject_pretrained_project_info(info: ProjectInfo, family) -> None:
+    """An inference-only project's keypoints and views are its family's. The dialog sends
+    them (or none); anything else is a mistake, not something to save."""
+    if info.keypoint_names and tuple(info.keypoint_names) != family.keypoint_names:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"An inference-only {family.title} project uses {family.title}'s keypoints.",
+        )
+    if family.single_view and info.views:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"An inference-only {family.title} project is single view.",
+        )
+
+
 @router.post("/app/v0/rpc/CreateNewProject")
 def create_new_project(
     request: CreateNewProjectRequest,
     project_util: ProjectUtil = Depends(deps.project_util),
+    root_config: RootConfig = Depends(deps.root_config),
 ) -> None:
     """
     Creates a new project directory structure and initializes project.yaml with schema_version 1.
@@ -660,6 +718,15 @@ def create_new_project(
     """
     _reject_single_view(request.projectInfo.views)
     _reject_underscore_view(request.projectInfo.views)
+    if request.projectInfo.pretrained is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Name the pre-trained model in pretrainedModel.",
+        )
+    family = None
+    if request.pretrainedModel is not None:
+        family = pretrained.check_offered(request.pretrainedModel)
+        _reject_pretrained_project_info(request.projectInfo, family)
     # Update projects.toml first
     pp_dict = {"data_dir": request.data_dir}
     if request.model_dir is not None:
@@ -674,23 +741,34 @@ def create_new_project(
     data_dir = pp.data_dir
     model_dir = pp.model_dir
 
+    project_yaml_path = project_util.get_project_yaml_path(data_dir)
+    if project_yaml_path.exists():
+        # Checked before anything is written (the licence, the folders).
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{project_yaml_path} already exists. Use Add Existing for that folder.",
+        )
+    if family is not None:
+        pretrained.require_license(root_config, family, request.acceptLicense)
+
     data_dir.mkdir(parents=True, exist_ok=True)
     # The project's own base model config, which the Create Model dialog reads.
     # An existing one (for example in an LP project folder) is kept as it is.
-    try:
-        write_project_default_config(
-            data_dir, multiview=len(request.projectInfo.views or []) > 1
-        )
-    except FileExistsError:
-        pass
-    project_yaml_path = project_util.get_project_yaml_path(data_dir)
+    # An inference-only project trains nothing, so it has none.
+    if family is None:
+        try:
+            write_project_default_config(
+                data_dir, multiview=len(request.projectInfo.views or []) > 1
+            )
+        except FileExistsError:
+            pass
 
     # Build initial YAML contents
     new_yaml: dict = {"schema_version": 1}
 
     # Merge required projectInfo fields
     info_dict = request.projectInfo.model_dump(
-        mode="json", exclude_none=True, exclude={"data_dir", "model_dir", "ignored_video_dirs"}
+        mode="json", exclude_none=True, exclude={"data_dir", "model_dir", "ignored_video_dirs", "pretrained"}
     )
     if "views" in info_dict:
         info_dict["view_names"] = info_dict["views"]
@@ -698,6 +776,10 @@ def create_new_project(
     if "skeleton" in info_dict:
         _reject_invalid_skeleton(info_dict["skeleton"], info_dict.get("keypoint_names"))
     new_yaml.update(info_dict)
+    if family is not None:
+        new_yaml["pretrained"] = family.id
+        new_yaml["keypoint_names"] = list(family.keypoint_names)
+        new_yaml["view_names"] = []
 
     with open(project_yaml_path, "x") as f:
         yaml.safe_dump(new_yaml, f)
@@ -705,6 +787,10 @@ def create_new_project(
     model_dir.mkdir(parents=True, exist_ok=True)
 
     project_util.update_project_paths(project_key=request.projectKey, projectpaths=pp)
+
+    if family is not None:
+        pretrained.add_to_project(model_dir, request.pretrainedModel)
+        pretrained.start_download_unless_cached(request.pretrainedModel)
 
     return None
 
