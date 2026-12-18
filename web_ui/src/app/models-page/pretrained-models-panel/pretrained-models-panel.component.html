@@ -81,6 +81,12 @@
                 }
               </div>
               <p class="text-xs opacity-70">{{ size.note }}</p>
+              @if (l.available && !size.offered) {
+                <p class="text-xs text-warning" role="status">
+                  The installed Lightning Pose doesn't publish this model.
+                  Update Lightning Pose.
+                </p>
+              }
               @if (size.error) {
                 <p class="text-xs text-error" role="alert">{{ size.error }}</p>
               }

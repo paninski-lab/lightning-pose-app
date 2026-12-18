@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   inject,
   OnInit,
   signal,
@@ -81,14 +82,17 @@ import {
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap gap-2">
-            <button
-              type="button"
-              class="btn btn-sm btn-soft btn-primary"
-              [disabled]="loading() || validating()"
-              (click)="loadOpen.set(true)"
-            >
-              Add Model
-            </button>
+            <!-- An inference-only project holds only its pre-trained models. -->
+            @if (!inferenceOnly()) {
+              <button
+                type="button"
+                class="btn btn-sm btn-soft btn-primary"
+                [disabled]="loading() || validating()"
+                (click)="loadOpen.set(true)"
+              >
+                Add Model
+              </button>
+            }
             <button
               type="button"
               class="btn btn-sm btn-soft btn-primary"
@@ -107,14 +111,17 @@ import {
             </button>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button
-              type="button"
-              class="btn btn-sm btn-soft btn-primary"
-              [disabled]="!selectedPath() || loading() || validating()"
-              (click)="openRename()"
-            >
-              Rename Selected
-            </button>
+            <!-- Pre-trained models keep their folder names. -->
+            @if (!inferenceOnly()) {
+              <button
+                type="button"
+                class="btn btn-sm btn-soft btn-primary"
+                [disabled]="!selectedPath() || loading() || validating()"
+                (click)="openRename()"
+              >
+                Rename Selected
+              </button>
+            }
             <button
               type="button"
               class="btn btn-sm btn-soft btn-error"
@@ -158,6 +165,9 @@ export class ModelFilesPanelComponent implements OnInit {
   private rpc = inject(RpcService);
   private toast = inject(ToastService);
 
+  protected inferenceOnly = computed(
+    () => !!this.projectInfo.projectContext()?.projectInfo?.pretrained,
+  );
   protected rows = signal<FileCheckRow[]>([]);
   protected loading = signal(false);
   protected validating = signal(false);

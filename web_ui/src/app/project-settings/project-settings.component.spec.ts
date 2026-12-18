@@ -161,6 +161,7 @@ describe('ProjectSettingsComponent inference-only project', () => {
 
   function familiesResponse(
     licenseAccepted = false,
+    baseOffered = true,
   ): PretrainedFamiliesResponse {
     const size = (name: string, label: string, isDefault: boolean) => ({
       name,
@@ -189,7 +190,10 @@ describe('ProjectSettingsComponent inference-only project', () => {
           keypoint_names: MM_KEYPOINTS,
           single_view: true,
           sizes: [
-            size('mightymouse-v14-base', 'Base', true),
+            {
+              ...size('mightymouse-v14-base', 'Base', true),
+              offered: baseOffered,
+            },
             size('mightymouse-v14-small', 'Small', false),
           ],
         },
@@ -197,7 +201,7 @@ describe('ProjectSettingsComponent inference-only project', () => {
     };
   }
 
-  async function openCreate(licenseAccepted = false) {
+  async function openCreate(licenseAccepted = false, baseOffered = true) {
     const projectInfoService = {
       globalContext: () => ({ homeDir: '/home' }),
       projectInfo: null,
@@ -209,7 +213,7 @@ describe('ProjectSettingsComponent inference-only project', () => {
     const sessionService = {
       listPretrainedFamilies: jasmine
         .createSpy('listPretrainedFamilies')
-        .and.resolveTo(familiesResponse(licenseAccepted)),
+        .and.resolveTo(familiesResponse(licenseAccepted, baseOffered)),
     };
     TestBed.configureTestingModule({
       imports: [ProjectSettingsComponent],
@@ -261,6 +265,23 @@ describe('ProjectSettingsComponent inference-only project', () => {
     ).click();
     fixture.detectChanges();
     expect(next(fixture).disabled).toBeFalse();
+  });
+
+  it('chooses Small and says why Base is greyed out when Lightning Pose publishes only Small', async () => {
+    const { fixture } = await openCreate(true, false);
+    const base = q(
+      fixture,
+      'input[aria-label="Mighty Mouse Base"]',
+    ) as HTMLInputElement;
+    const small = q(
+      fixture,
+      'input[aria-label="Mighty Mouse Small"]',
+    ) as HTMLInputElement;
+    expect(base.disabled).toBeTrue();
+    expect(small.checked).toBeTrue();
+    expect(next(fixture).disabled).toBeFalse();
+    const why = base.closest('label')?.querySelector('[role="status"]');
+    expect(why?.textContent).toContain('Update Lightning Pose');
   });
 
   it('needs no licence tick when it was accepted on this computer', async () => {

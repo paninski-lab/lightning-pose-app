@@ -318,7 +318,12 @@ export class ProjectSettingsComponent implements OnInit {
     const family = this.families().find((f) => f.id === familyId);
     if (!family) return;
     this.selectedFamilyId.set(family.id);
-    const size = family.sizes.find((s) => s.is_default) ?? family.sizes[0];
+    // The default size if LP publishes it, else the first it does publish.
+    const size =
+      family.sizes.find((s) => s.is_default && s.offered) ??
+      family.sizes.find((s) => s.offered) ??
+      family.sizes.find((s) => s.is_default) ??
+      family.sizes[0];
     this.selectedSizeName.set(size?.name ?? null);
     this.licenseChecked.set(family.license_accepted);
     this.keypointsForm.controls['keypointNames'].setValue(

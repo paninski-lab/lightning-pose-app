@@ -100,6 +100,19 @@ describe('PretrainedModelsPanelComponent', () => {
     expect(button('Add Mighty Mouse Small').disabled).toBeFalse();
   });
 
+  it('says to update Lightning Pose for a size it does not publish', async () => {
+    await render(
+      listing([
+        size(BASE, 'Base', { offered: false }),
+        size(SMALL, 'Small', { in_project: true }),
+      ]),
+    );
+    expect(button('Add Mighty Mouse Base').disabled).toBeTrue();
+    const why = row(BASE).querySelector('[role="status"]');
+    expect(why?.textContent).toContain('Update Lightning Pose');
+    expect(row(SMALL).querySelector('[role="status"]')).toBeNull();
+  });
+
   it('Add adds the size, says which folder, and looks again', async () => {
     const after = listing([
       size(BASE, 'Base', { in_project: true }),

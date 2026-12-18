@@ -115,6 +115,12 @@
                       <span class="block text-sm opacity-70">{{
                         size.note
                       }}</span>
+                      @if (pretrainedAvailable() && !size.offered) {
+                        <span class="block text-sm text-warning" role="status">
+                          The installed Lightning Pose doesn't publish this
+                          model. Update Lightning Pose.
+                        </span>
+                      }
                     </span>
                   </label>
                 }
