@@ -1,6 +1,7 @@
 import { CsvParserService } from '../../csv-parser.service';
 import { Pair } from '../../utils/pair';
-import { PredictionLookup } from './prediction-lookup';
+import { signal } from '@angular/core';
+import { keypointFrameSignals, PredictionLookup } from './prediction-lookup';
 
 const CSV = [
   'scorer,m,m,m,m,m',
@@ -19,15 +20,17 @@ describe('PredictionLookup', () => {
     for (const keypoint of ['nose', 'paw']) {
       const series = lookup.keypoint(keypoint)!;
       for (let frame = 0; frame < 3; frame++) {
-        expect(series.x[frame]).toBe(
+        expect(series.x[frame]).toBeCloseTo(
           df.at(String(frame), new Pair(keypoint, 'x').toMapKey()) as number,
+          4,
         );
-        expect(series.y[frame]).toBe(
+        expect(series.y[frame]).toBeCloseTo(
           df.at(String(frame), new Pair(keypoint, 'y').toMapKey()) as number,
+          4,
         );
       }
     }
-    expect(lookup.keypoint('nose')!.likelihood![1]).toBe(0.5);
+    expect(lookup.keypoint('nose')!.likelihood![1]).toBeCloseTo(0.5, 6);
   });
 
   it('has no likelihood for a keypoint without that column', () => {
@@ -58,5 +61,54 @@ describe('PredictionLookup', () => {
     const nose = PredictionLookup.fromDataFrame(shuffled).keypoint('nose')!;
     expect(Array.from(nose.x)).toEqual([10, 11]);
     expect(Array.from(nose.y)).toEqual([20, 21]);
+  });
+
+  it('reads nothing from a file with no rows', () => {
+    const empty = PredictionLookup.fromDataFrame(
+      new CsvParserService().parsePredictionFile(
+        ['scorer,m,m,m', 'bodyparts,nose,nose,nose', 'coords,x,y,likelihood', ''].join('\n'),
+      ),
+    );
+    const nose = keypointFrameSignals(empty, 'nose', signal(5), signal(0.9));
+    expect(nose.position().x).toBeNaN();
+    expect(nose.isVisible()).toBeFalse();
+    expect(nose.hoverText()).toBe('nose');
+  });
+});
+
+describe('keypointFrameSignals', () => {
+  const lookup = PredictionLookup.fromDataFrame(
+    new CsvParserService().parsePredictionFile(CSV),
+  );
+
+  it('follows the frame: position, visibility against the threshold, hover text', () => {
+    const frame = signal(0);
+    const threshold = signal(0.9);
+    const nose = keypointFrameSignals(lookup, 'nose', frame, threshold);
+
+    expect(nose.position().x).toBeCloseTo(10.5, 4);
+    expect(nose.position().y).toBeCloseTo(20.25, 4);
+    expect(nose.isVisible()).toBeTrue();
+    expect(nose.hoverText()).toBe('nose: 0.99');
+
+    frame.set(1);
+    expect(nose.position().x).toBeCloseTo(11.5, 4);
+    expect(nose.isVisible()).toBeFalse();
+    expect(nose.hoverText()).toBe('nose: 0.5');
+
+    threshold.set(0.4);
+    expect(nose.isVisible()).toBeTrue();
+  });
+
+  it('reads the last row for a frame past the end of the file', () => {
+    const nose = keypointFrameSignals(lookup, 'nose', signal(1200), signal(0.9));
+    expect(nose.position().x).toBeCloseTo(12.5, 4);
+  });
+
+  it('shows a keypoint with no likelihood column, named by its name', () => {
+    const paw = keypointFrameSignals(lookup, 'paw', signal(2), signal(0.9));
+    expect(paw.position()).toEqual({ x: 5, y: 6 });
+    expect(paw.isVisible()).toBeTrue();
+    expect(paw.hoverText()).toBe('paw');
   });
 });

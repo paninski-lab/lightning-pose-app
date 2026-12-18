@@ -31,7 +31,10 @@ import { Session } from '../../session.model';
 import { FineVideoService } from '../../utils/fine-video.service';
 import * as dfd from 'danfojs';
 import { PredictionFile } from '../../prediction-file';
-import { PredictionLookup } from './prediction-lookup';
+import {
+  keypointFrameSignals,
+  PredictionLookup,
+} from './prediction-lookup';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ZoomableContentComponent } from '../../zoomable-content.component';
 import { fittedMediaHeight } from '../../fitted-media-height';
@@ -136,19 +139,16 @@ export class ViewerCenterPanelComponent implements OnChanges {
     predictions: dfd.DataFrame,
     modelKey: string,
   ): ViewerKeypoint {
-    const lookup = this.lookupFor(predictions);
-    const series = lookup.keypoint(keypointName);
-    const frame = computed(() => lookup.clampFrame(this.currentFrame()));
+    const frameSignals = keypointFrameSignals(
+      this.lookupFor(predictions),
+      keypointName,
+      this.currentFrame,
+      this.viewOptions.likelihoodThreshold,
+    );
     return {
       id: `${keypointName}-${modelKey}`,
       name: keypointName,
-      hoverText: computed(() => {
-        const likelihood = series?.likelihood;
-        if (likelihood) {
-          return `${keypointName}: ${parseFloat(likelihood[frame()].toFixed(3))}`;
-        }
-        return keypointName;
-      }),
+      hoverText: frameSignals.hoverText,
       color: computed((): [number, number, number] => {
         const mi = this.enabledViewsKeypoints.modelsShown().indexOf(modelKey);
         if (mi == 0) return [248, 113, 113]; //bg-red-400;
@@ -156,17 +156,8 @@ export class ViewerCenterPanelComponent implements OnChanges {
         return [224, 242, 254]; // bg-sky-100;
       }),
       modelKey,
-      position: computed(() => {
-        const i = frame();
-        return { x: series ? series.x[i] : NaN, y: series ? series.y[i] : NaN };
-      }),
-      isVisible: computed(() => {
-        const likelihood = series?.likelihood;
-        if (likelihood) {
-          return likelihood[frame()] >= this.viewOptions.likelihoodThreshold();
-        }
-        return true;
-      }),
+      position: frameSignals.position,
+      isVisible: frameSignals.isVisible,
     };
   }
 

@@ -1,12 +1,18 @@
+import { computed, Signal } from '@angular/core';
+import { Point } from '@angular/cdk/drag-drop';
 import * as dfd from 'danfojs';
 import { Pair } from '../../utils/pair';
 
-/** One keypoint's predictions, indexed by frame. */
+/**
+ * One keypoint's predictions, indexed by frame. Float32 (about 7 significant
+ * digits) is plenty for pixel coordinates and likelihoods, and halves the
+ * memory of a long video's arrays.
+ */
 export interface KeypointSeries {
-  x: Float64Array;
-  y: Float64Array;
+  x: Float32Array;
+  y: Float32Array;
   /** `null` when the file has no likelihood column for this keypoint. */
-  likelihood: Float64Array | null;
+  likelihood: Float32Array | null;
 }
 
 /**
@@ -43,10 +49,10 @@ export class PredictionLookup {
     });
     const columns = df.columns;
     const values = df.values as unknown[][];
-    const columnArray = (key: string): Float64Array | null => {
+    const columnArray = (key: string): Float32Array | null => {
       const c = columns.indexOf(key);
       if (c < 0) return null;
-      const out = new Float64Array(frameCount).fill(NaN);
+      const out = new Float32Array(frameCount).fill(NaN);
       for (let r = 0; r < values.length; r++) {
         const frame = rowFrame[r];
         if (frame >= 0) out[frame] = Number(values[r][c]);
@@ -73,10 +79,57 @@ export class PredictionLookup {
     return this.series.get(name);
   }
 
-  /** `frame` clamped to the file's rows, as the Viewer has always read it. */
+  /**
+   * `frame` clamped to the file's rows, as the Viewer has always read it;
+   * -1 for a file with no rows, which reads as NaN.
+   */
   clampFrame(frame: number): number {
+    if (this.frameCount === 0) return -1;
     return Math.min(Math.max(frame, 0), this.frameCount - 1);
   }
+}
+
+/** The Viewer's per-frame signals for one keypoint of a predictions file. */
+export interface KeypointFrameSignals {
+  position: Signal<Point>;
+  isVisible: Signal<boolean>;
+  hoverText: Signal<string>;
+}
+
+/**
+ * Position, visibility and hover text of `keypoint` at `frame`, read from
+ * `lookup`. With no likelihood column the keypoint is always visible and
+ * its hover text is its name. A frame or keypoint the file lacks reads as
+ * NaN, which the overlay does not draw.
+ */
+export function keypointFrameSignals(
+  lookup: PredictionLookup,
+  keypoint: string,
+  frame: Signal<number>,
+  likelihoodThreshold: Signal<number>,
+): KeypointFrameSignals {
+  const series = lookup.keypoint(keypoint);
+  const row = computed(() => lookup.clampFrame(frame()));
+  const at = (values: Float32Array | undefined) => {
+    const i = row();
+    return values && i >= 0 ? values[i] : NaN;
+  };
+  return {
+    position: computed(() => ({ x: at(series?.x), y: at(series?.y) })),
+    isVisible: computed(() => {
+      const likelihood = series?.likelihood;
+      if (!likelihood) return true;
+      return at(likelihood) >= likelihoodThreshold();
+    }),
+    hoverText: computed(() => {
+      const likelihood = series?.likelihood;
+      if (!likelihood) return keypoint;
+      const value = at(likelihood);
+      return Number.isNaN(value)
+        ? keypoint
+        : `${keypoint}: ${parseFloat(value.toFixed(3))}`;
+    }),
+  };
 }
 
 function keypointOfColumn(key: string): string | null {
