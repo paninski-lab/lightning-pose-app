@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 
+from litpose_app.utils.litpose_cli import litpose_executable
 from litpose_app.utils.predict_batch import (
     automatic_batch_size,
     cached_batch_size,
@@ -89,7 +90,7 @@ def main() -> None:
             fake_path = os.path.join(os.path.dirname(__file__), "fake_predict.py")
             cmd = [sys.executable, fake_path]
         else:
-            cmd = ["litpose", "predict"]
+            cmd = [litpose_executable(), "predict"]
 
         # Add litpose-specific arguments
         cmd.extend(litpose_args)
