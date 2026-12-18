@@ -54,7 +54,7 @@
                 <td class="opacity-60">—</td>
                 <td class="opacity-60">—</td>
                 <td>
-                  <span class="badge badge-secondary">Held by another server</span>
+                  <span class="badge badge-secondary whitespace-nowrap">Held by another server</span>
                   @if (gpu.pid) {
                     <div class="text-xs opacity-70">
                       LPA process {{ gpu.pid }} on this machine
@@ -132,7 +132,7 @@
               <td>{{ job.projectKey ?? "—" }}</td>
               <td>{{ job.model ?? job.inputs ?? "—" }}</td>
               <td>
-                <span class="badge badge-sm {{ stateBadge(job.state) }}">{{
+                <span class="badge badge-sm whitespace-nowrap {{ stateBadge(job.state) }}">{{
                   stateLabel(job.state)
                 }}</span>
                 @if (job.finishedAt) {
@@ -156,7 +156,11 @@
   <tr [attr.data-job-id]="job.id">
     <td>
       {{ kindLabel(job.kind) }}
-      @if (job.message && job.state === "RUNNING") {
+      @if (
+        job.message &&
+        job.state === "RUNNING" &&
+        job.message !== kindLabel(job.kind)
+      ) {
         <div class="text-xs opacity-70">{{ job.message }}</div>
       }
     </td>
@@ -166,7 +170,10 @@
     }
     <td>{{ job.inputs ?? "—" }}</td>
     <td>
-      <span class="badge badge-sm {{ stateBadge(job.state) }}">
+      <span
+        class="badge badge-sm whitespace-nowrap {{ stateBadge(job.state) }}"
+        data-testid="job-state"
+      >
         {{ stateLabel(job.state) }}{{ holdsGpu(job) ? " · holds GPU" : "" }}
       </span>
       @if (job.state === "WAITING" && holderText()) {
@@ -178,6 +185,10 @@
     <td>
       @if (job.startedAt) {
         {{ job.startedAt * 1000 | date: "HH:mm" }}
+      } @else if (job.queuedAt) {
+        <span class="opacity-70" data-testid="queued-at"
+          >Queued {{ job.queuedAt * 1000 | date: "HH:mm" }}</span
+        >
       } @else {
         —
       }

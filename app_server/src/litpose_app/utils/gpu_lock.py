@@ -12,8 +12,10 @@ from pathlib import Path
 
 import portalocker
 
-GPU_LOCK_PATH = "/tmp/litpose_gpu.lock"
-GPU_TASK_PATH = "/tmp/litpose_gpu_task.json"
+# Machine-wide by default. Tests that start a real train scheduler point these elsewhere
+# (the scheduler is a separate process, so it reads them from the environment).
+GPU_LOCK_PATH = os.environ.get("LITPOSE_GPU_LOCK_PATH", "/tmp/litpose_gpu.lock")
+GPU_TASK_PATH = os.environ.get("LITPOSE_GPU_TASK_PATH", "/tmp/litpose_gpu_task.json")
 
 logger = logging.getLogger(__name__)
 

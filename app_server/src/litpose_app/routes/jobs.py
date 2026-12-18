@@ -32,11 +32,10 @@ router = APIRouter()
 # How long Stop waits for a scheduler that is launching a run in the same project.
 SCHEDULER_LOCK_WAIT_S = 10.0
 
+# What a running run is doing, under its "Training" kind; nothing while it simply trains.
 _TRAINING_MESSAGE = {
     "STARTING": "Starting",
-    "STARTED": "Training",
     "PREPARING_CROPS": "Crop and zoom: preparing crops",
-    "TRAINING": "Training",
     "EVALUATING": "Evaluating",
 }
 

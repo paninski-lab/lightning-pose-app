@@ -56,6 +56,8 @@ class Job:
     model: str | None = None
     inputs: str | None = None
     state: str = JobState.RUNNING
+    # Epoch seconds: when it was asked for, and when it started running (None while waiting).
+    queuedAt: float | None = None
     startedAt: float | None = None
     finishedAt: float | None = None
     completed: int | None = None
@@ -76,6 +78,7 @@ class Job:
             "model": self.model,
             "inputs": self.inputs,
             "state": self.state,
+            "queuedAt": self.queuedAt,
             "startedAt": self.startedAt,
             "finishedAt": self.finishedAt,
             "completed": self.completed,
@@ -111,6 +114,7 @@ def register(
     stop: Callable[[], None] | None = None,
 ) -> str:
     """List a job that has started (or is waiting). Returns its id."""
+    now = time.time()
     job = Job(
         id=job_id,
         kind=kind,
@@ -118,7 +122,8 @@ def register(
         model=model,
         inputs=inputs,
         state=state,
-        startedAt=time.time(),
+        queuedAt=now,
+        startedAt=now if state == JobState.RUNNING else None,
         unit=unit,
         stop=stop,
     )
@@ -136,6 +141,8 @@ def update(job_id: str, **fields) -> None:
             return
         for k, v in fields.items():
             setattr(job, k, v)
+        if job.state == JobState.RUNNING and job.startedAt is None:
+            job.startedAt = time.time()
         if job.state not in UNFINISHED:
             _move_to_finished(job)
 
@@ -167,7 +174,7 @@ def get(job_id: str) -> Job | None:
 def active() -> list[Job]:
     """Unfinished jobs, oldest first."""
     with _lock:
-        return sorted(_active.values(), key=lambda j: j.startedAt or 0)
+        return sorted(_active.values(), key=lambda j: j.queuedAt or 0)
 
 
 def finished() -> list[Job]:

@@ -25,7 +25,9 @@ export interface Job {
   model: string | null;
   inputs: string | null;
   state: JobState;
-  /** Epoch seconds. */
+  /** Epoch seconds: when it was asked for. */
+  queuedAt?: number | null;
+  /** Epoch seconds: when it started running; null while it waits. */
   startedAt: number | null;
   finishedAt: number | null;
   completed: number | null;

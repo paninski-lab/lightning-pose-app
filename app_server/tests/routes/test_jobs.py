@@ -123,6 +123,8 @@ def test_pending_and_running_training_are_listed_and_a_dead_run_is_not(client, m
         run = listed["train:mice:running"]
         assert (run["state"], run["completed"], run["total"], run["unit"]) == ("RUNNING", 3, 300, "epochs")
         assert run["startedAt"] is not None
+        # "Training" is the kind already; a run that simply trains has no second label.
+        assert run["message"] is None
     finally:
         for pid in pids:
             if not _gone(pid):
@@ -216,6 +218,9 @@ def test_inference_waits_then_stop_from_jobs_screen_cancels_it(client, models):
         inference._start_batch_inference_background(task_id, plan, "mice")
         listed = {j["id"]: j for j in _list(client)["jobs"]}
         assert listed[task_id]["state"] == "WAITING"
+        # Asked for now, not started: Started is when it gets the GPU.
+        assert listed[task_id]["queuedAt"] is not None
+        assert listed[task_id]["startedAt"] is None
         assert listed[task_id]["kind"] == "inference"
         assert listed[task_id]["projectKey"] == "mice"
         assert listed[task_id]["canStop"] is True
@@ -551,3 +556,16 @@ def test_a_stop_after_ffmpeg_finished_keeps_the_output(client, register_project,
     fut.result(timeout=10)
     assert src.read_bytes() == b"transcoded"
     assert videos_mod.get_or_create_status(str(src)).transcodeStatus == "DONE"
+
+
+def test_a_job_starts_when_it_runs_not_when_it_was_asked_for():
+    jobs.register("i1", jobs.JobKind.INFERENCE, state=jobs.JobState.WAITING)
+    (job,) = jobs.active()
+    assert job.startedAt is None and job.queuedAt is not None
+    time.sleep(0.01)
+    jobs.update("i1", state=jobs.JobState.RUNNING)
+    assert job.startedAt > job.queuedAt
+    # Kinds that run at once start when asked for.
+    jobs.register("x1", jobs.JobKind.EXTRACT_FRAMES)
+    x = jobs.get("x1")
+    assert x.startedAt == x.queuedAt

@@ -181,4 +181,36 @@ describe('JobsPageComponent', () => {
     await fixture.whenStable();
     expect(el.querySelector('[data-testid="dependents"]')).toBeNull();
   });
+
+  it('a waiting job shows when it was queued; a running one when it started', async () => {
+    const queued = makeJob({ id: 'q1', state: 'WAITING', queuedAt: 1_700_000_000, startedAt: null });
+    const running = makeJob({ id: 'r1', state: 'RUNNING', queuedAt: 1_700_000_000, startedAt: 1_700_000_060 });
+    const { el } = await setup({ gpu: null, jobs: [queued, running], finished: [] });
+    expect(el.querySelector('tr[data-job-id="q1"] [data-testid="queued-at"]')).not.toBeNull();
+    expect(el.querySelector('tr[data-job-id="r1"] [data-testid="queued-at"]')).toBeNull();
+  });
+
+  it('a training row names Training once, and shows what else it is doing', async () => {
+    const plain = makeJob({ id: 't1', kind: 'training', model: 'a', message: 'Training' });
+    const evaluating = makeJob({ id: 't2', kind: 'training', model: 'b', message: 'Evaluating' });
+    const { el } = await setup({ gpu: null, jobs: [plain, evaluating], finished: [] });
+    const jobCell = (id: string) => el.querySelector(`tr[data-job-id="${id}"] td`)!.textContent!;
+    expect(jobCell('t1').match(/Training/g)?.length).toBe(1);
+    expect(jobCell('t2')).toContain('Evaluating');
+  });
+
+  it('keeps the state badge on one line next to a long step message', async () => {
+    const job = makeJob({
+      id: 'i1',
+      message: 'Step 1/2: normal — mightymouse-v14-base on clip2',
+    });
+    const { el } = await setup({
+      gpu: { taskId: 'i1', type: 'inference', projectKey: 'mice', pid: 1, startedAt: 0, ours: true },
+      jobs: [job],
+      finished: [],
+    });
+    const badge = el.querySelector('tr[data-job-id="i1"] [data-testid="job-state"]')!;
+    expect(badge.textContent).toContain('holds GPU');
+    expect(badge.classList).toContain('whitespace-nowrap');
+  });
 });
