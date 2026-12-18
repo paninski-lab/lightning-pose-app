@@ -72,9 +72,14 @@ export class MightyMouseDialogComponent {
   protected actionError = signal<string | null>(null);
 
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Closed: an answer that arrives later must not start polling again. */
+  private destroyed = false;
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => this.stopPolling());
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+      this.stopPolling();
+    });
     void this.refresh();
   }
 
@@ -82,11 +87,15 @@ export class MightyMouseDialogComponent {
     this.stopPolling();
     try {
       const catalog = await this.sessionService.listPretrainedModels();
+      if (this.destroyed) return;
       this.catalog.set(catalog);
+      // Another refresh may have set a timer while this one waited: keep only one.
+      this.stopPolling();
       if (catalog.models.some((m) => m.downloading)) {
         this.pollTimer = setTimeout(() => void this.refresh(), POLL_MS);
       }
     } catch {
+      if (this.destroyed) return;
       this.actionError.set(
         'Could not ask Lightning Pose about ready-made models.',
       );

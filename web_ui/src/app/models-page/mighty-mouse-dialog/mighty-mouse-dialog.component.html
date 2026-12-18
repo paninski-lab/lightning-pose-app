@@ -21,6 +21,12 @@
             labeling or training. To use it, update Lightning Pose to 2.5.0 or
             later.
           </p>
+        } @else if (cat.models.length === 0) {
+          <!-- LP answered, but publishes none of the names this app knows (a newer LP) -->
+          <p class="text-sm opacity-70" role="status">
+            This version of Lightning Pose publishes no Mighty Mouse model this
+            version of the app knows. Update Lightning Pose App to use it.
+          </p>
         } @else if (selected(); as model) {
           <p class="text-sm">
             {{ model.summary }}

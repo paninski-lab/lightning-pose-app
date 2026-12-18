@@ -70,6 +70,8 @@ export class ModelsPageComponent {
         ? 'Lightning Pose could not be asked'
         : 'Needs Lightning Pose 2.5.0 or later';
     }
+    if (cat && cat.models.length === 0)
+      return 'Update Lightning Pose App to use it';
     if (cat?.models.some((m) => m.downloading)) return 'Downloading…';
     if (this.projectModels().some((m) => m.model_kind === 'pretrained')) {
       return 'In this project';

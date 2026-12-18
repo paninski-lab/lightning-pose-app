@@ -185,6 +185,13 @@ describe('ModelsPageComponent', () => {
     expect(menuEntry('Mighty Mouse').textContent).toContain('In this project');
   });
 
+  it('says in the menu to update the app when LP publishes none of the names it knows', async () => {
+    await render(catalog({ available: true, models: [] }));
+    expect(menuEntry('Mighty Mouse').textContent).toContain(
+      'Update Lightning Pose App',
+    );
+  });
+
   it('says in the menu when a download is still running', async () => {
     const cat = catalog({ license_accepted: true });
     cat.models[0].downloading = true;

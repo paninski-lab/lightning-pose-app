@@ -36,7 +36,7 @@ describe('MightyMouseDialogComponent', () => {
   let closed: number;
 
   async function render(
-    cat: PretrainedCatalog,
+    cat: PretrainedCatalog | Promise<PretrainedCatalog>,
     models: Partial<ModelListResponseEntry>[] = [],
   ) {
     session = jasmine.createSpyObj('SessionService', [
@@ -44,7 +44,7 @@ describe('MightyMouseDialogComponent', () => {
       'addPretrainedModel',
       'downloadPretrainedModel',
     ]);
-    session.listPretrainedModels.and.resolveTo(cat);
+    session.listPretrainedModels.and.returnValue(Promise.resolve(cat));
     session.addPretrainedModel.and.callFake(async (name: string) => name);
     session.downloadPretrainedModel.and.resolveTo();
     await TestBed.configureTestingModule({
@@ -114,6 +114,33 @@ describe('MightyMouseDialogComponent', () => {
     ]);
     expect(el.textContent).toContain('Downloading 345 MB');
     expect(el.textContent).toContain('In this project');
+    expect(actionButtons().length).toBe(0);
+  });
+
+  it('stops asking for progress once closed, even if an answer arrives after', async () => {
+    let answer!: (c: PretrainedCatalog) => void;
+    await render(new Promise<PretrainedCatalog>((r) => (answer = r)));
+    expect(session.listPretrainedModels).toHaveBeenCalledTimes(1);
+    jasmine.clock().install();
+    try {
+      fixture.destroy();
+      const cat = catalog({ license_accepted: true });
+      cat.models[0].downloading = true;
+      answer(cat);
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      jasmine.clock().tick(10_000);
+      expect(session.listPretrainedModels).toHaveBeenCalledTimes(1);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
+  it('says to update the app when LP publishes none of the names it knows', async () => {
+    await render(catalog({ available: true, models: [] }));
+    expect(el.querySelector('[role="status"]')?.textContent).toContain(
+      'Update Lightning Pose App',
+    );
+    expect(el.querySelectorAll('input[type="radio"]').length).toBe(0);
     expect(actionButtons().length).toBe(0);
   });
 
