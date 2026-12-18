@@ -275,6 +275,7 @@
       @if (selectedTab() === "skeleton") {
         <app-project-skeleton
           [keypointNames]="parsedKeypointNames()"
+          [inferenceOnly]="inferenceOnly()"
           [skeleton]="skeletonValue()"
           (skeletonChange)="onSkeletonChange($event)"
         />

@@ -2,7 +2,7 @@
   <h3 class="text-md mt-0!">Skeleton</h3>
   <p class="m-0!">
     A skeleton is a list of keypoint pairs. Each pair will be connected with a
-    line in the Labeler and the Viewer.
+    line in {{ shownIn() }}.
   </p>
 
   @if (problems().length) {
@@ -49,8 +49,13 @@
 
   @if (rows().length === 0 && problems().length === 0) {
     <p class="text-sm">
-      Bones appear in the Labeler and Viewer once both keypoints of a pair are
-      placed.
+      @if (inferenceOnly()) {
+        Bones appear in the Viewer for frames where both keypoints of a pair are
+        shown.
+      } @else {
+        Bones appear in the Labeler and Viewer once both keypoints of a pair are
+        placed.
+      }
     </p>
   } @else if (rows().length) {
     <h4 class="text-sm font-medium mt-2 mb-1">Active pairs</h4>
