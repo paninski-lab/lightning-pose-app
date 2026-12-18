@@ -399,6 +399,12 @@ def _build_infer_plan(
             for member_dir in member_dirs:
                 if not _is_model_completed(member_dir):
                     continue
+                if read_pretrained(member_dir) is not None:
+                    # createEksModel refuses this; only a hand-edited ensemble.yaml gets here.
+                    line = f"{member_dir.name} skipped: a ready-made model can't be an EKS member"
+                    if line not in blocked:
+                        blocked.append(line)
+                    continue
                 if (member_args := predict_args(member_dir)) is None:
                     continue
                 key = (member_dir, session)

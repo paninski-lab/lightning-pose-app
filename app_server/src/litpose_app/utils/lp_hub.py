@@ -5,7 +5,8 @@ object on its last line. Importing LP's hub loads torch (several seconds, a lot 
 which the app server never does itself, so the server runs this as a separate process.
 
 ``info``: ``{"available": false}`` when the installed LP has no published models (older than
-2.5.0); otherwise the fixed names LP publishes and whether each is already downloaded.
+2.5.0); otherwise the fixed names LP publishes, whether each is already downloaded, and the
+files and Hugging Face org that tell (``files``, ``hf_org``).
 ``download``: LP's ``hub.download``; prints ``{"path": ...}``.
 On failure it prints ``{"error": "<type>: <first line of the message>"}`` and exits 1.
 """
@@ -26,14 +27,20 @@ def _info() -> dict:
     # cache for the files LP needs, under the repo LP downloads from.
     from huggingface_hub import try_to_load_from_cache
 
+    files = ["config.yaml", checkpoint.SAFETENSORS_NAME, checkpoint.BACKBONE_CONFIG_NAME]
+
     def cached(name: str) -> bool:
         repo = f"{hub.HF_ORG}/{name}"
-        return all(
-            isinstance(try_to_load_from_cache(repo, f), str)
-            for f in ("config.yaml", checkpoint.SAFETENSORS_NAME, checkpoint.BACKBONE_CONFIG_NAME)
-        )
+        return all(isinstance(try_to_load_from_cache(repo, f), str) for f in files)
 
-    return {"available": True, "names": names, "cached": {n: cached(n) for n in names}}
+    # ``files`` and ``hf_org`` let the server look in the cache again later without LP.
+    return {
+        "available": True,
+        "names": names,
+        "cached": {n: cached(n) for n in names},
+        "files": files,
+        "hf_org": hub.HF_ORG,
+    }
 
 
 def _download(name: str) -> dict:

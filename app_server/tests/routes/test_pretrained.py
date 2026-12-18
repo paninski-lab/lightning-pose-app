@@ -27,15 +27,20 @@ class FakeLp:
         self.cached: set[str] = set()
         self.downloads: list[str] = []
         self.fail_download: str | None = None
+        self.info_timeouts: list[float | None] = []
+        # More of what ``lp_hub.py info`` says (``files``, ``hf_org``).
+        self.extra_info: dict = {}
 
-    def __call__(self, *args: str) -> dict:
+    def __call__(self, *args: str, timeout: float | None = None) -> dict:
         if args[0] == "info":
+            self.info_timeouts.append(timeout)
             if not self.available:
                 return {"available": False}
             return {
                 "available": True,
                 "names": [BASE, SMALL],
                 "cached": {n: n in self.cached for n in (BASE, SMALL)},
+                **self.extra_info,
             }
         if args[0] == "download":
             name = args[1]
@@ -113,20 +118,97 @@ def test_catalog_is_unavailable_with_lp_older_than_2_5(client, lp):
     }
 
 
-def test_catalog_says_why_when_lp_could_not_be_asked_and_asks_again(client, monkeypatch):
+def test_catalog_says_why_when_lp_could_not_be_asked_and_asks_again_a_minute_later(
+    client, monkeypatch
+):
     calls = []
+    clock = [1000.0]
 
-    def broken(*args):
+    def broken(*args, timeout=None):
         calls.append(args)
         raise RuntimeError("ImportError: libcudnn.so.9")
 
     monkeypatch.setattr(pretrained, "run_lp_helper", broken)
+    monkeypatch.setattr(pretrained, "_now", lambda: clock[0])
     pretrained.reset_state()
     cat = _catalog(client)
     assert cat["available"] is False
     assert "libcudnn" in cat["error"]
+    clock[0] += 30
+    assert "libcudnn" in _catalog(client)["error"]
+    assert len(calls) == 1  # page loads within the minute don't each import torch
+    clock[0] += 31
     _catalog(client)
-    assert len(calls) == 2  # a failure isn't remembered
+    assert len(calls) == 2
+    pretrained.reset_state()
+
+
+def test_adding_says_lp_could_not_be_asked_rather_than_to_update_it(client, monkeypatch):
+    def broken(*args, timeout=None):
+        raise RuntimeError("ImportError: libcudnn.so.9")
+
+    monkeypatch.setattr(pretrained, "run_lp_helper", broken)
+    pretrained.reset_state()
+    resp = client.post(
+        "/app/v0/rpc/downloadPretrainedModel", json={"name": BASE, "acceptLicense": True}
+    )
+    assert resp.status_code == 400
+    assert "Could not ask Lightning Pose" in resp.json()["detail"]
+    assert "libcudnn" in resp.json()["detail"]
+    assert "2.5.0" not in resp.json()["detail"]
+    pretrained.reset_state()
+
+
+def test_the_ask_has_a_time_limit(client, lp):
+    _catalog(client)
+    assert lp.info_timeouts == [pretrained.INFO_TIMEOUT_S]
+
+
+def test_a_helper_that_never_answers_is_stopped_after_its_time_limit(tmp_path, monkeypatch):
+    """A hung torch/CUDA import or HF_HOME must not hold the ask (or the server) forever."""
+    import psutil
+
+    helper = tmp_path / "lp_hub.py"
+    helper.write_text(
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(pretrained, "_LP_HUB", helper)
+    seen = []
+    real_popen = pretrained.subprocess.Popen
+
+    def popen(*a, **k):
+        p = real_popen(*a, **k)
+        seen.append(p)
+        return p
+
+    monkeypatch.setattr(pretrained.subprocess, "Popen", popen)
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match="did not answer within"):
+        pretrained.run_lp_helper("info", timeout=1)
+    assert time.monotonic() - start < 15
+    assert pretrained.running_helpers() == []
+    assert not psutil.pid_exists(seen[0].pid) or psutil.Process(seen[0].pid).status() == psutil.STATUS_ZOMBIE
+
+
+def test_callers_wait_for_a_slow_ask_only_so_long(monkeypatch):
+    """A slow LP must not hold the server's request threads: they answer "not yet"."""
+    import threading
+
+    release = threading.Event()
+
+    def slow(*args, timeout=None):
+        release.wait(10)
+        return {"available": True, "names": [BASE], "cached": {BASE: False}}
+
+    monkeypatch.setattr(pretrained, "run_lp_helper", slow)
+    pretrained.reset_state()
+    answer = pretrained._lp_info(wait=0.1)
+    assert answer["available"] is False
+    assert "not answered yet" in answer["error"]
+    release.set()
+    assert pretrained._lp_info()["names"] == [BASE]
     pretrained.reset_state()
 
 
@@ -370,7 +452,7 @@ def test_lp_is_asked_once_for_callers_at_the_same_time(monkeypatch):
 
     calls = []
 
-    def slow(*args):
+    def slow(*args, timeout=None):
         calls.append(args)
         time.sleep(0.3)
         return {"available": True, "names": [BASE], "cached": {BASE: False}}
@@ -391,11 +473,14 @@ def test_lp_is_asked_once_for_callers_at_the_same_time(monkeypatch):
 
 
 def test_callers_waiting_on_a_failed_ask_share_its_error_and_the_next_asks_again(monkeypatch):
+    """...a minute later: until then the failure is the answer (no new torch import)."""
     import threading
 
     calls = []
+    clock = [1000.0]
+    monkeypatch.setattr(pretrained, "_now", lambda: clock[0])
 
-    def broken(*args):
+    def broken(*args, timeout=None):
         calls.append(args)
         time.sleep(0.3)
         raise RuntimeError("ImportError: libcudnn.so.9")
@@ -412,6 +497,9 @@ def test_callers_waiting_on_a_failed_ask_share_its_error_and_the_next_asks_again
         t.join()
     assert len(calls) == 1
     assert all("libcudnn" in a["error"] for a in answers)
+    assert "libcudnn" in pretrained._lp_info()["error"]
+    assert len(calls) == 1
+    clock[0] += pretrained.FAILED_ASK_KEPT_S + 1
     pretrained._lp_info()
     assert len(calls) == 2
     pretrained.reset_state()
@@ -469,3 +557,46 @@ def test_predict_gets_absolute_video_paths_since_it_runs_in_the_model_folder(dat
     cmd = _predict_command(step, "gpu")
     assert str(Path("videos/s1.mp4").resolve()) in cmd
     assert "videos/s1.mp4" not in cmd
+
+
+def test_downloaded_by_something_else_shows_as_downloaded_and_its_old_error_goes(
+    client, lp, published_model_in_hf_cache
+):
+    """Inference (``litpose predict``) or another project's server may download the weights;
+    a cleared cache makes them not downloaded again. The catalog looks each time."""
+    import os
+
+    files = ["config.yaml", "model.safetensors", "backbone_config.json"]
+    lp.extra_info = {"files": files, "hf_org": "paninski-lab"}
+    lp.fail_download = "Could not reach huggingface.co"
+    client.post("/app/v0/rpc/downloadPretrainedModel", json={"name": BASE, "acceptLicense": True})
+    entry = _wait_download(client, BASE)
+    assert entry["downloaded"] is False and entry["error"]
+
+    repo = Path(os.environ["LPA_TEST_HF_CACHE"]) / "paninski-lab" / BASE
+    repo.mkdir(parents=True)
+    for f in files:
+        (repo / f).write_text("x")
+    entry = next(m for m in _catalog(client)["models"] if m["name"] == BASE)
+    assert entry["downloaded"] is True
+    assert entry["error"] is None
+
+    (repo / "model.safetensors").unlink()
+    entry = next(m for m in _catalog(client)["models"] if m["name"] == BASE)
+    assert entry["downloaded"] is False
+
+
+def test_a_ready_made_eks_member_in_a_hand_edited_ensemble_is_skipped_with_a_reason(data_dir):
+    from litpose_app.pretrained_model import write_pretrained
+    from litpose_app.routes.inference import _build_infer_plan
+
+    write_pretrained(data_dir / "models" / BASE, BASE)
+    eks = data_dir / "models" / "eks"
+    eks.mkdir()
+    (eks / "ensemble.yaml").write_text(yaml.safe_dump({"members": [{"id": BASE}]}))
+    plan = _build_infer_plan(
+        _project(data_dir), ["eks"], [], video_relative_paths=["videos/s1.mp4"],
+        accepted_licenses={"cc-by-nc-4.0"},
+    )
+    assert [s.kind for s in plan.steps] == ["eks"]
+    assert plan.blocked == [f"{BASE} skipped: a ready-made model can't be an EKS member"]

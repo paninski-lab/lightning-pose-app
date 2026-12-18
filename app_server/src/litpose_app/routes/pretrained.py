@@ -17,7 +17,9 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,6 +31,7 @@ from litpose_app.datatypes import Project
 from litpose_app.deps import ProjectInfoGetter
 from litpose_app.pretrained_model import read_pretrained, write_pretrained
 from litpose_app.rootconfig import RootConfig
+from litpose_app.utils.predict_batch import LP_HF_ORG
 from litpose_app.utils.process_tree import stop_process_tree
 
 logger = logging.getLogger(__name__)
@@ -87,8 +90,11 @@ def stop_helpers() -> None:
         stop_process_tree(proc.pid, timeout=5)
 
 
-def run_lp_helper(*args: str) -> dict:
-    """Run ``utils/lp_hub.py`` with ``args`` and return the JSON it prints. Tests replace this."""
+def run_lp_helper(*args: str, timeout: float | None = None) -> dict:
+    """Run ``utils/lp_hub.py`` with ``args`` and return the JSON it prints. Tests replace this.
+
+    With ``timeout`` (seconds), a helper still running then is stopped, with what it
+    started, and this raises."""
     popen = subprocess.Popen(
         [sys.executable, str(_LP_HUB), *args],
         stdout=subprocess.PIPE,
@@ -98,7 +104,14 @@ def run_lp_helper(*args: str) -> dict:
     with _helpers_lock:
         _helpers.append(popen)
     try:
-        stdout, stderr = popen.communicate()
+        try:
+            stdout, stderr = popen.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_process_tree(popen.pid, timeout=5)
+            popen.communicate()
+            raise RuntimeError(
+                f"Lightning Pose did not answer within {timeout:.0f} s (lp_hub.py {args[0]})"
+            ) from None
     finally:
         with _helpers_lock:
             _helpers.remove(popen)
@@ -125,44 +138,45 @@ def _last_line(text: str) -> str:
     return next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
 
 
-# What LP said (asked once per server start, and updated after a download), downloads
-# in progress, and the last download error per model.
+# What LP said (asked once per server start), downloads in progress, and the last
+# download error per model.
 _lock = threading.Lock()
 _info: dict | None = None
 # The ask in progress: callers meanwhile wait for its answer rather than ask again.
 _info_pending: Future | None = None
+# The last failed ask and when it ended (time.monotonic()): kept for FAILED_ASK_KEPT_S.
+_info_failed: tuple[dict, float] | None = None
 _downloading: set[str] = set()
 _errors: dict[str, str] = {}
+
+# Asking LP imports torch: several seconds, more on a cold disk. A helper still running
+# after this long is stopped (a hung CUDA import, an HF_HOME that stopped answering).
+INFO_TIMEOUT_S = 120.0
+# How long a request waits for the ask before answering "still asking". The ask goes on
+# in its own thread, so a slow LP never holds the server's request threads for long.
+INFO_WAIT_S = 30.0
+# A failed ask is the answer for this long, so page loads meanwhile don't each start a
+# new torch import; after it, the next caller asks again.
+FAILED_ASK_KEPT_S = 60.0
+_now = time.monotonic
 
 
 def reset_state() -> None:
     """Forget what LP said and any download state (tests)."""
-    global _info, _info_pending
+    global _info, _info_pending, _info_failed
     with _lock:
         _info = None
         _info_pending = None
+        _info_failed = None
         _downloading.clear()
         _errors.clear()
 
 
-def _lp_info() -> dict:
-    """What LP said. Asking takes a process that imports torch (several seconds), so one
-    caller asks and the others meanwhile wait for its answer. A failure is shared with
-    those waiting but not remembered: the next caller asks again."""
-    global _info, _info_pending
-    with _lock:
-        if _info is not None:
-            return _info
-        pending = _info_pending
-        if pending is None:
-            pending = _info_pending = Future()
-            asking = True
-        else:
-            asking = False
-    if not asking:
-        return pending.result()
+def _ask(pending: Future) -> None:
+    """Ask LP (in its own thread) and give the answer to everyone waiting on ``pending``."""
+    global _info, _info_pending, _info_failed
     try:
-        info = run_lp_helper("info")
+        info = run_lp_helper("info", timeout=INFO_TIMEOUT_S)
     except Exception as e:
         logger.warning("Could not ask LP about its published models: %s", e)
         info = None
@@ -172,14 +186,42 @@ def _lp_info() -> dict:
     with _lock:
         if info is not None:
             _info = info
+        else:
+            _info_failed = (result, _now())
         _info_pending = None
     pending.set_result(result)
-    return result
+
+
+def _lp_info(wait: float | None = INFO_WAIT_S) -> dict:
+    """What LP said. Asking takes a process that imports torch (several seconds), so one
+    ask runs at a time, in its own thread, and callers meanwhile wait for its answer, at
+    most ``wait`` seconds. A failure is the answer for FAILED_ASK_KEPT_S, then the next
+    caller asks again."""
+    global _info_pending
+    with _lock:
+        if _info is not None:
+            return _info
+        if _info_failed is not None and _now() - _info_failed[1] < FAILED_ASK_KEPT_S:
+            return _info_failed[0]
+        pending = _info_pending
+        if pending is None:
+            pending = _info_pending = Future()
+            threading.Thread(target=_ask, args=(pending,), name="lp-hub-info", daemon=True).start()
+    if wait == 0:
+        return {"available": False, "error": "Lightning Pose is still being asked."}
+    try:
+        return pending.result(timeout=wait)
+    except FutureTimeout:
+        return {
+            "available": False,
+            "error": "Lightning Pose has not answered yet (it is still starting). "
+            "Try again in a minute.",
+        }
 
 
 def warm_up() -> None:
     """Ask LP in the background at server start, so the Models page doesn't wait for it."""
-    threading.Thread(target=_lp_info, name="lp-hub-info", daemon=True).start()
+    _lp_info(wait=0)
 
 
 def _offered(info: dict) -> list[str]:
@@ -190,6 +232,10 @@ def _offered(info: dict) -> list[str]:
 def _check_name(name: str) -> None:
     info = _lp_info()
     if not info.get("available"):
+        if info.get("error"):
+            raise HTTPException(
+                400, f"Could not ask Lightning Pose about its ready-made models: {info['error']}"
+            )
         raise HTTPException(400, "The installed Lightning Pose has no ready-made models. "
                                  "Update Lightning Pose to 2.5.0 or later.")
     if name not in _offered(info):
@@ -278,8 +324,13 @@ def list_pretrained_models(
         return ListPretrainedModelsResponse(
             available=False, license_accepted=accepted, models=[], error=info.get("error")
         )
-    cached = info.get("cached", {})
+    names = _offered(info)
+    cached = {name: _is_cached(info, name) for name in names}
     with _lock:
+        # Downloaded since (by inference, another project's server): the old error is moot.
+        for name in names:
+            if cached[name]:
+                _errors.pop(name, None)
         downloading = set(_downloading)
         errors = dict(_errors)
     models = [
@@ -290,13 +341,32 @@ def list_pretrained_models(
             note=CATALOG[name]["note"],
             size_mb=CATALOG[name]["size_mb"],
             is_default=name == DEFAULT_MODEL,
-            downloaded=bool(cached.get(name)),
+            downloaded=cached[name],
             downloading=name in downloading,
             error=errors.get(name),
         )
-        for name in _offered(info)
+        for name in names
     ]
     return ListPretrainedModelsResponse(available=True, license_accepted=accepted, models=models)
+
+
+def _is_cached(info: dict, name: str) -> bool:
+    """Whether the files LP needs for ``name`` are in the Hugging Face download cache now.
+
+    Looked up on every list (no network, no torch), since LP also downloads them by itself
+    (``litpose predict`` in a copied project) and the cache can be cleared. ``info`` names
+    the files and the org (LP's ``hub``); without them, or without ``huggingface_hub``,
+    what LP said at start-up is the answer."""
+    files = info.get("files")
+    if files:
+        try:
+            from huggingface_hub import try_to_load_from_cache
+
+            repo = f"{info.get('hf_org') or LP_HF_ORG}/{name}"
+            return all(isinstance(try_to_load_from_cache(repo, f), str) for f in files)
+        except Exception as e:
+            logger.debug("Could not look in the download cache for %s: %s", name, e)
+    return bool(info.get("cached", {}).get(name))
 
 
 class DownloadPretrainedModelRequest(BaseModel):

@@ -53,6 +53,9 @@ def test_info_lists_fixed_names_and_needs_every_file_lp_downloads(stub_lp, monke
     assert info["names"] == ["mightymouse-v14-base", "mightymouse-v14-small"]  # no alias
     # small lacks backbone_config.json, which LP's download includes
     assert info["cached"] == {"mightymouse-v14-base": True, "mightymouse-v14-small": False}
+    # what the server needs to look in the cache again later, without LP
+    assert info["files"] == ["config.yaml", "model.safetensors", "backbone_config.json"]
+    assert info["hf_org"] == "org"
 
 
 def test_a_failure_prints_one_plain_error_line(stub_lp, monkeypatch, capsys):
