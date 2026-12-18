@@ -5,6 +5,7 @@ import { HomePageComponent } from './home-page/home-page.component';
 import { ModelsPageComponent } from './models-page/models-page.component';
 import { FileManagerPageComponent } from './file-manager/file-manager-page.component';
 import { ProjectHomePageComponent } from './project-home-page/project-home-page.component';
+import { JobsPageComponent } from './jobs-page/jobs-page.component';
 import {
   GlobalContext,
   ProjectContext,
@@ -27,6 +28,14 @@ export const routes: Routes = [
     path: '',
     component: HomePageComponent,
     title: 'Lightning Pose App',
+    resolve: {
+      context: contextResolver,
+    },
+  },
+  {
+    path: 'jobs',
+    component: JobsPageComponent,
+    title: 'Jobs',
     resolve: {
       context: contextResolver,
     },

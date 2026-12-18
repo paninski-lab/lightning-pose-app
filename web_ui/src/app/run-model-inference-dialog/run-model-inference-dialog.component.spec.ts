@@ -2,10 +2,17 @@ import { TestBed } from '@angular/core/testing';
 import { RunModelInferenceDialogComponent } from './run-model-inference-dialog.component';
 import { SessionService } from '../session.service';
 import { ProjectInfoService } from '../project-info.service';
-import { NEVER } from 'rxjs';
+import { NEVER, Observable } from 'rxjs';
+import { signal } from '@angular/core';
+import { provideRouter } from '@angular/router';
+import { ActiveTaskService } from '../active-task.service';
 
 describe('RunModelInferenceDialogComponent', () => {
-  async function setup(framesAtATime: number | null) {
+  async function setup(
+    framesAtATime: number | null,
+    stream: Observable<unknown> = NEVER,
+    gpuHolderText = '',
+  ) {
     const sessionService = {
       listModels: jasmine.createSpy('listModels').and.resolveTo({
         models: [
@@ -29,7 +36,7 @@ describe('RunModelInferenceDialogComponent', () => {
       inferTask: jasmine.createSpy('inferTask').and.resolveTo({ taskId: 't1' }),
       streamTaskProgress: jasmine
         .createSpy('streamTaskProgress')
-        .and.returnValue(NEVER),
+        .and.returnValue(stream),
     };
     await TestBed.configureTestingModule({
       imports: [RunModelInferenceDialogComponent],
@@ -39,6 +46,11 @@ describe('RunModelInferenceDialogComponent', () => {
           provide: ProjectInfoService,
           useValue: { globalContext: () => null },
         },
+        {
+          provide: ActiveTaskService,
+          useValue: { gpuHolderText: signal(gpuHolderText) },
+        },
+        provideRouter([]),
       ],
     }).compileComponents();
     const fixture = TestBed.createComponent(RunModelInferenceDialogComponent);
@@ -92,5 +104,24 @@ describe('RunModelInferenceDialogComponent', () => {
 
     expect(run.disabled).toBeTrue();
     expect(sessionService.inferTask).not.toHaveBeenCalled();
+  });
+
+  it('while waiting for the GPU, names what holds it and links to the Jobs screen', async () => {
+    const waiting = new Observable((sub) => {
+      sub.next({ type: 'status', status: 'WAITING', completed: 0, total: 1 });
+    });
+    const { fixture, run } = await setup(
+      8,
+      waiting,
+      'inference for mighty-mouse-tiny is running in another LPA server',
+    );
+    run.click();
+    await fixture.whenStable();
+
+    const el: HTMLElement = fixture.nativeElement;
+    const message = el.querySelector('[data-testid="waiting-for-gpu"]');
+    expect(message?.textContent).toContain('inference for mighty-mouse-tiny');
+    const link = message?.querySelector('a') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe('/jobs');
   });
 });

@@ -22,11 +22,18 @@ import { mc_util, ModelListResponseEntry } from '../modelconf';
 import { TerminalOutputComponent } from '../terminal-output/terminal-output.component';
 import { ProjectInfoService } from '../project-info.service';
 import { SessionImportComponent } from '../session-import/session-import.component';
+import { RouterLink } from '@angular/router';
+import { ActiveTaskService } from '../active-task.service';
 
 @Component({
   selector: 'app-run-model-inference-dialog',
   standalone: true,
-  imports: [FormsModule, TerminalOutputComponent, SessionImportComponent],
+  imports: [
+    FormsModule,
+    TerminalOutputComponent,
+    SessionImportComponent,
+    RouterLink,
+  ],
   templateUrl: './run-model-inference-dialog.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -38,6 +45,8 @@ export class RunModelInferenceDialogComponent implements OnInit, OnDestroy {
 
   private sessionService = inject(SessionService);
   private projectInfoService = inject(ProjectInfoService);
+  /** What holds the GPU, for the waiting message. */
+  protected gpuHolderText = inject(ActiveTaskService).gpuHolderText;
   private destroyRef = inject(DestroyRef);
 
   private streamSubscription?: Subscription;

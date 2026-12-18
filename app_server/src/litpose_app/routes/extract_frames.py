@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,9 +13,10 @@ from starlette.concurrency import run_in_threadpool
 
 from litpose_app.config import Config
 
-from .. import deps
+from .. import deps, jobs
 from ..datatypes import Project
 from ..deps import ProjectInfoGetter
+from ..session_view import session_of
 from ..tasks.extract_frames import (
     ExtractedFrameConflict,
     LabelFileView,
@@ -115,6 +117,12 @@ async def extract_frames(
                 if conflicts:
                     raise HTTPException(status_code=409, detail=conflict_detail(conflicts))
 
+        job_id = jobs.register(
+            jobs.new_id(jobs.JobKind.EXTRACT_FRAMES),
+            jobs.JobKind.EXTRACT_FRAMES,
+            project_key=request.projectKey,
+            inputs=_extract_inputs(request, project),
+        )
         try:
             await run_in_threadpool(
                 extract_frames_task,
@@ -128,9 +136,34 @@ async def extract_frames(
                 request.manualFrameOptions,
             )
         except ExtractedFrameConflict as exc:
+            jobs.finish(job_id, jobs.JobState.FAILED, "Some frames are already labeled or queued.")
             raise HTTPException(status_code=409, detail=conflict_detail(exc.paths)) from exc
+        except BaseException as exc:
+            jobs.finish(job_id, jobs.JobState.FAILED, str(exc) or type(exc).__name__)
+            raise
+        jobs.finish(job_id)
 
     return "ok"
+
+
+def _extract_inputs(request: ExtractFramesRequest, project: Project) -> str:
+    """What an extraction reads, for the Jobs screen: "session s1 · 20 frames"."""
+    if request.method == "manual" and request.manualFrameOptions is not None:
+        count = len(request.manualFrameOptions.frame_index_list)
+    elif request.options is not None:
+        count = request.options.nFrames
+    else:
+        count = None
+    views = request.session.views
+    name = (
+        session_of(Path(views[0].videoPath).stem, list(project.config.view_names or []))
+        if views
+        else "?"
+    )
+    text = f"session {name}"
+    if count is not None:
+        text += f" · {count} frame{'s' if count != 1 else ''}"
+    return text
 
 
 class ValidateExtractFramesResponse(BaseModel):

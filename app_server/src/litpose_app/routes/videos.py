@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from litpose_app.rootconfig import RootConfig
 
-from .. import deps
+from .. import deps, jobs
 from ..datatypes import Project
 from ..deps import ProjectInfoGetter
 from ..ignored_video_dirs import ignored_video_dirs
@@ -254,6 +254,14 @@ def _stream_sse_sync(gen: Iterator[dict]) -> Iterator[str]:
         yield f"data: {data}\n\n"
 
 
+def _shown_path(path: Path, data_dir: Path) -> str:
+    """``path`` relative to the data directory when it is inside it, else its name."""
+    try:
+        return path.resolve().relative_to(Path(data_dir).resolve()).as_posix()
+    except ValueError:
+        return path.name
+
+
 def _start_transcode_background(
     filename: str,
     input_path: Path,
@@ -261,13 +269,17 @@ def _start_transcode_background(
     delete_on_success: bool = False,
     status_key: str | None = None,
     finalize: Callable[[], None] | None = None,
+    project_key: str | None = None,
+    item: str | None = None,
 ) -> Future:
     """Start an ffmpeg transcode of input_path → output_path in the background, returning the Future.
 
     ``status_key`` defaults to ``filename``. In-place jobs pass the absolute path so
     ``videos/foo.mp4`` and ``videos_test/foo.mp4`` do not share one status entry.
     ``finalize`` runs after ffmpeg succeeds and before DONE (used to replace the
-    original with the temp output).
+    original with the temp output). ``project_key`` and ``item`` (the video, as the
+    user knows it) label the job on the Jobs screen, whose Stop ends ffmpeg: the output
+    written so far is removed and the source is kept.
     """
     key = status_key or filename
     # If already running, return existing future
@@ -281,6 +293,27 @@ def _start_transcode_background(
     set_status(
         key, totalFrames=total, transcodeStatus=TranscodeStatus.ACTIVE, error=None
     )
+
+    stop_requested = threading.Event()
+    proc_holder: list = []
+
+    def _stop() -> None:
+        stop_requested.set()
+        if proc_holder:
+            try:
+                proc_holder[0].terminate()
+            except Exception:
+                pass
+
+    job_id = jobs.register(
+        jobs.new_id(jobs.JobKind.TRANSCODE),
+        jobs.JobKind.TRANSCODE,
+        project_key=project_key,
+        inputs=item or filename,
+        unit="frames",
+        stop=_stop,
+    )
+    jobs.update(job_id, completed=0, total=total)
 
     def _run() -> None:
         """Run ffmpeg in a subprocess, streaming frame progress into the status store."""
@@ -302,6 +335,9 @@ def _start_transcode_background(
                 stdout=subprocess.DEVNULL,
                 text=True,
             )
+            proc_holder.append(process)
+            if stop_requested.is_set():
+                process.terminate()
             frames_done_local = 0
             assert process.stderr is not None
             for line in process.stderr:
@@ -311,12 +347,18 @@ def _start_transcode_background(
                     if m:
                         frames_done_local = int(m.group(1))
                         set_status(key, framesDone=frames_done_local)
+                        jobs.update(job_id, completed=frames_done_local)
 
             # Ensure process has finished if wait() is available (mock Popen may not implement it)
             try:
                 process.wait()
             except AttributeError:
                 pass
+            if stop_requested.is_set():
+                output_path.unlink(missing_ok=True)
+                set_status(key, transcodeStatus=TranscodeStatus.ERROR, error="Stopped from the Jobs screen.")
+                jobs.finish(job_id, jobs.JobState.STOPPED)
+                return
             if process.returncode == 0 and output_path.exists():
                 try:
                     if finalize is not None:
@@ -327,12 +369,14 @@ def _start_transcode_background(
                         transcodeStatus=TranscodeStatus.ERROR,
                         error=f"Failed to replace video: {e}",
                     )
+                    jobs.finish(job_id, jobs.JobState.FAILED, f"Failed to replace video: {e}")
                     return
                 set_status(
                     key,
                     transcodeStatus=TranscodeStatus.DONE,
                     framesDone=frames_done_local,
                 )
+                jobs.finish(job_id)
                 if delete_on_success:
                     try:
                         input_path.unlink()
@@ -344,6 +388,7 @@ def _start_transcode_background(
                     transcodeStatus=TranscodeStatus.ERROR,
                     error=f"FFmpeg failed with code {process.returncode}",
                 )
+                jobs.finish(job_id, jobs.JobState.FAILED, f"FFmpeg failed with code {process.returncode}")
                 if finalize is not None:
                     output_path.unlink(missing_ok=True)
         except Exception as e:
@@ -353,6 +398,7 @@ def _start_transcode_background(
                 transcodeStatus=TranscodeStatus.ERROR,
                 error=f"Exception during transcode: {e}",
             )
+            jobs.finish(job_id, jobs.JobState.FAILED, f"Exception during transcode: {e}")
             if finalize is not None:
                 output_path.unlink(missing_ok=True)
 
@@ -561,7 +607,14 @@ def transcode_video(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # Start background transcode if needed
-    _start_transcode_background(filename, in_path, out_path, delete_on_success=is_upload)
+    _start_transcode_background(
+        filename,
+        in_path,
+        out_path,
+        delete_on_success=is_upload,
+        project_key=projectKey,
+        item=_shown_path(out_path, project.paths.data_dir),
+    )
 
     def poller_sync() -> Iterator[dict]:
         """Poll transcode status every 250 ms and yield events until DONE or ERROR."""
@@ -633,6 +686,8 @@ def transcode_video_in_place(
         delete_on_success=False,
         status_key=key,
         finalize=_finalize,
+        project_key=projectKey,
+        item=_shown_path(src, project.paths.data_dir),
     )
 
     def poller_sync() -> Iterator[dict]:

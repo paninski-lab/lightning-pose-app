@@ -126,9 +126,10 @@
     @if (inferState().status === "waiting") {
       <div class="mb-2 flex items-center gap-2">
         <span class="loading loading-spinner loading-sm"></span>
-        <span class="text-sm"
-          >Waiting for GPU — a training job is currently running.</span
-        >
+        <span class="text-sm" data-testid="waiting-for-gpu">
+          Waiting for GPU{{ gpuHolderText() ? ": " + gpuHolderText() : "" }}.
+          <a class="link" routerLink="/jobs" (click)="dismiss.emit()">See jobs</a>
+        </span>
       </div>
     } @else if (inferState().status === "running") {
       <div class="mb-2">

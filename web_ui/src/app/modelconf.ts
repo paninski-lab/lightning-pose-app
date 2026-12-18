@@ -379,4 +379,9 @@ export class mc_util {
     if (this.isEks) return 'COMPLETED';
     return this.m.status?.status ?? '';
   }
+  /** The status as the model list shows it: a run stopped from the Jobs screen is STOPPED. */
+  get statusLabel(): string {
+    const status = this.status;
+    return status === 'CANCELED' ? 'STOPPED' : status;
+  }
 }

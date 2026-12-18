@@ -1,5 +1,13 @@
-@if (taskService.activeTask()) {
-  <div class="tooltip tooltip-bottom" [attr.data-tip]="tooltipText">
-    <span class="loading loading-bars loading-md"></span>
-  </div>
-}
+<div class="tooltip tooltip-bottom" [attr.data-tip]="tooltipText()">
+  <a class="btn btn-ghost gap-1" routerLink="/jobs" aria-label="Jobs">
+    Jobs
+    @if (taskService.activeTask()) {
+      <span class="loading loading-bars loading-sm" aria-hidden="true"></span>
+    }
+    @if (count() > 0) {
+      <span class="badge badge-sm badge-primary" data-testid="jobs-count">{{
+        count()
+      }}</span>
+    }
+  </a>
+</div>

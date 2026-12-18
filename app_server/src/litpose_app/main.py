@@ -68,7 +68,11 @@ class NoisyEndpointFilter(logging.Filter):
             path = record.args[2]
             status_code = record.args[4]
             if status_code == 200:
-                if path in ["/app/v0/rpc/listModels", "/app/v0/task/active"]:
+                if path in [
+                    "/app/v0/rpc/listModels",
+                    "/app/v0/task/active",
+                    "/app/v0/rpc/listJobs",
+                ]:
                     return False
             if str(path).startswith("/app/v0/files/"):
                 return False
@@ -141,6 +145,7 @@ from .routes import (
     extract_frames,
     ffprobe,
     inference,
+    jobs,
     labeler,
     models,
     project,
@@ -160,6 +165,7 @@ router.include_router(config_root.router)
 router.include_router(models.router)
 router.include_router(videos.router)
 router.include_router(inference.router)
+router.include_router(jobs.router)
 router.include_router(validate_files.router)
 router.include_router(rename_project_files.router)
 app.include_router(router)

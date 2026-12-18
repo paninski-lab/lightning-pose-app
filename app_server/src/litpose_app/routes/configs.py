@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from omegaconf import OmegaConf
 from pydantic import BaseModel
 
-from litpose_app import deps
+from litpose_app import deps, jobs
 from litpose_app.deps import ProjectInfoGetter
 from litpose_app.utils.file_transaction import write_atomic
 
@@ -156,23 +156,35 @@ def recommend_model_config(
     cmd += ["--video_dir", str(video_dir)]
     if request.topDownFreelyMoving:
         cmd.append("--top_down_freely_moving")
+    job_id = jobs.register(
+        jobs.new_id(jobs.JobKind.RECOMMEND),
+        jobs.JobKind.RECOMMEND,
+        project_key=request.projectKey,
+        inputs=", ".join(p.name for p in csv_paths),
+    )
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=_RECOMMEND_TIMEOUT_S
         )
     except subprocess.TimeoutExpired:
+        jobs.finish(job_id, jobs.JobState.FAILED, "Took too long and was stopped.")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Recommending settings took too long and was stopped.",
         )
+    except Exception as e:
+        jobs.finish(job_id, jobs.JobState.FAILED, str(e))
+        raise
     lines = proc.stdout.strip().splitlines()
     if proc.returncode != 0 or not lines:
         errors = [line for line in proc.stderr.strip().splitlines() if line.strip()]
         reason = errors[-1] if errors else f"exit code {proc.returncode}"
+        jobs.finish(job_id, jobs.JobState.FAILED, reason)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Could not recommend settings: {reason}",
         )
+    jobs.finish(job_id)
     return json.loads(lines[-1])
 
 

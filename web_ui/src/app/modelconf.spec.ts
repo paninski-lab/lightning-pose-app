@@ -37,4 +37,15 @@ describe('mc_util', () => {
     const util = new mc_util(entry);
     expect(util.createdAt).toBeUndefined();
   });
+
+  it('shows a run stopped from the Jobs screen as STOPPED, others as they are', () => {
+    const entry = (status: 'CANCELED' | 'TRAINING'): ModelListResponseEntry => ({
+      model_name: 'm',
+      model_relative_path: 'm',
+      model_kind: 'normal',
+      status: { status },
+    });
+    expect(new mc_util(entry('CANCELED')).statusLabel).toBe('STOPPED');
+    expect(new mc_util(entry('TRAINING')).statusLabel).toBe('TRAINING');
+  });
 });

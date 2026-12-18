@@ -200,3 +200,35 @@ def test_server_shutdown_stops_scheduler_training_and_inference(scheduler_env, t
             assert _status(model_dir)["status"] == "FAILED"
     finally:
         _kill_leftovers(pids)
+
+
+@posix_only
+def test_stop_from_jobs_screen_ends_training_frees_the_gpu_and_keeps_it_canceled(
+    scheduler_env, client
+):
+    """Stop on the Jobs screen (#250): the scheduler that runs it lets go of the GPU, and
+    its dead-PID check does not turn the stopped run into a failed one."""
+    from litpose_app.utils import gpu_lock
+
+    model_dir = scheduler_env
+    project_key = model_dir.parent.parent.parent.name  # <tmp>/<key>/data/models/m1
+    (model_dir / "train_status.json").write_text(json.dumps({"status": "PENDING"}))
+    scheduler = _start_scheduler()
+    pids: list[int] = []
+    try:
+        pids = _training_pids(model_dir)
+        job_id = f"train:{project_key}:{model_dir.name}"
+        listed = client.post("/app/v0/rpc/listJobs", json={}).json()
+        assert listed["gpu"]["taskId"] == job_id and listed["gpu"]["ours"] is True
+
+        assert client.post("/app/v0/rpc/stopJob", json={"id": job_id}).status_code == 200
+        assert all(_gone(p) for p in pids), "training still running after Stop"
+        assert _wait_for(lambda: gpu_lock.read_gpu_task() is None), "GPU still held after Stop"
+        # A few scheduler polls later the run is still CANCELED, not FAILED.
+        time.sleep(5)
+        assert _status(model_dir)["status"] == "CANCELED"
+        assert scheduler.poll() is None
+    finally:
+        scheduler.kill()
+        scheduler.wait()
+        _kill_leftovers(pids)
