@@ -148,4 +148,37 @@ describe('JobsPageComponent', () => {
     const finished = el.querySelector('section[aria-labelledby="jobs-finished-heading"]')!;
     expect(finished.textContent).toContain('FFmpeg failed with code 1');
   });
+
+  it("says which projects' models could not be read", async () => {
+    const { el } = await setup({
+      gpu: null,
+      jobs: [training],
+      finished: [],
+      errors: ['Could not read the models of project lab-share: [Errno 13] Permission denied'],
+    });
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('lab-share');
+    expect(el.querySelector(`tr[data-job-id="${training.id}"]`)).not.toBeNull();
+  });
+
+  it('stopping a detector names the crop-and-zoom models that will fail', async () => {
+    const detector = makeJob({ id: 'train:mice:det', kind: 'training', model: 'det' });
+    const pose = makeJob({
+      id: 'train:mice:pose',
+      kind: 'training',
+      model: 'pose',
+      state: 'PENDING',
+      waitsOn: 'det',
+    });
+    const { fixture, el } = await setup({ gpu: null, jobs: [detector, pose], finished: [] });
+    (el.querySelector('button[aria-label="Stop Training det"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(el.querySelector('[data-testid="dependents"]')?.textContent).toContain('pose');
+
+    // Stopping the pose model itself names nothing.
+    (el.querySelector('dialog button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    (el.querySelector('button[aria-label="Stop Training pose"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(el.querySelector('[data-testid="dependents"]')).toBeNull();
+  });
 });

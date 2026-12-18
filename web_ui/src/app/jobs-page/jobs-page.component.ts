@@ -11,7 +11,7 @@ import {
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ActiveTaskService } from '../active-task.service';
-import { Job, kindLabel } from '../jobs';
+import { Job, kindLabel, modelsWaitingOn } from '../jobs';
 
 const STATE_LABEL: Record<Job['state'], string> = {
   PENDING: 'Pending',
@@ -61,6 +61,12 @@ export class JobsPageComponent {
     return gpu && !gpu.ours ? gpu : null;
   });
   protected holderText = this.taskService.gpuHolderText;
+  protected readErrors = computed(() => this.snapshot().errors ?? []);
+  /** Pose models that fail if the run in the Stop question (their detector) stops. */
+  protected dependents = computed(() => {
+    const job = this.pendingStop();
+    return job ? modelsWaitingOn(this.snapshot(), job) : [];
+  });
   protected nothing = computed(
     () => this.snapshot().jobs.length === 0 && !this.foreignHolder(),
   );

@@ -7,6 +7,12 @@
     </p>
   </header>
 
+  @for (error of readErrors(); track error) {
+    <div role="alert" class="alert alert-warning alert-soft">
+      {{ error }}. Its training runs are not listed.
+    </div>
+  }
+
   @if (stopError()) {
     <div role="alert" class="alert alert-error alert-soft">
       {{ stopError() }}
@@ -215,6 +221,12 @@
           @case ("training") {
             Its processes end and the model is marked Stopped. It can't be
             resumed; train it again to continue.
+            @if (dependents().length) {
+              <span class="block mt-2 text-warning" data-testid="dependents">
+                Crop-and-zoom models waiting for it as their detector will fail:
+                {{ dependents().join(", ") }}.
+              </span>
+            }
           }
           @case ("inference") {
             Its processes end. Predictions already written are kept.

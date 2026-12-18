@@ -354,7 +354,8 @@ def _start_transcode_background(
                 process.wait()
             except AttributeError:
                 pass
-            if stop_requested.is_set():
+            # A Stop that lands after ffmpeg finished well keeps the finished output.
+            if stop_requested.is_set() and not (process.returncode == 0 and output_path.exists()):
                 output_path.unlink(missing_ok=True)
                 set_status(key, transcodeStatus=TranscodeStatus.ERROR, error="Stopped from the Jobs screen.")
                 jobs.finish(job_id, jobs.JobState.STOPPED)

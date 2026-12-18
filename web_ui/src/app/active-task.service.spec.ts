@@ -59,4 +59,46 @@ describe('ActiveTaskService', () => {
     expect(service.activeTask()).toBeNull();
     discardPeriodicTasks();
   }));
+
+  it('uses an answer slower than the poll period, and asks again only after it', fakeAsync(() => {
+    const rpc = jasmine.createSpyObj<RpcService>('RpcService', ['call']);
+    rpc.call.and.callFake(
+      (method: string) =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve(method === 'listJobs' ? held : { ok: true }), 3000),
+        ),
+    );
+    TestBed.configureTestingModule({ providers: [{ provide: RpcService, useValue: rpc }] });
+    const service = TestBed.inject(ActiveTaskService);
+    service.setFastPolling(true);
+    const listCalls = () => rpc.call.calls.allArgs().filter(([m]) => m === 'listJobs').length;
+
+    tick(2900);
+    expect(listCalls()).toBe(1); // no new request while one is in flight
+    expect(service.snapshot().gpu).toBeNull();
+    tick(100);
+    expect(service.snapshot()).toEqual(held); // the slow answer is used
+    tick(FAST_POLL_MS);
+    expect(listCalls()).toBe(2);
+    tick(3000);
+    discardPeriodicTasks();
+  }));
+
+  it('a Stop during a list in flight lists again as soon as it returns', fakeAsync(() => {
+    const rpc = jasmine.createSpyObj<RpcService>('RpcService', ['call']);
+    rpc.call.and.callFake((method: string) =>
+      method === 'listJobs'
+        ? new Promise((resolve) => setTimeout(() => resolve(held), 1000))
+        : Promise.resolve({ ok: true }),
+    );
+    TestBed.configureTestingModule({ providers: [{ provide: RpcService, useValue: rpc }] });
+    const service = TestBed.inject(ActiveTaskService);
+    const listCalls = () => rpc.call.calls.allArgs().filter(([m]) => m === 'listJobs').length;
+    tick(500);
+    service.stop('j1');
+    tick(500); // the list in flight returns
+    expect(listCalls()).toBe(2);
+    tick(1000);
+    discardPeriodicTasks();
+  }));
 });

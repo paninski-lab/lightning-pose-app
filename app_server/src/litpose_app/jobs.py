@@ -63,6 +63,8 @@ class Job:
     unit: str | None = None  # what completed/total count: steps, epochs, frames
     message: str | None = None
     error: str | None = None
+    # A pending crop-and-zoom pose model: the detector it waits for.
+    waitsOn: str | None = None
     stop: Callable[[], None] | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict:
@@ -81,6 +83,7 @@ class Job:
             "unit": self.unit,
             "message": self.message,
             "error": self.error,
+            "waitsOn": self.waitsOn,
             "canStop": self.stop is not None and self.state in UNFINISHED,
         }
 

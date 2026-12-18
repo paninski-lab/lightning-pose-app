@@ -34,6 +34,8 @@ export interface Job {
   unit: string | null;
   message: string | null;
   error: string | null;
+  /** A pending crop-and-zoom pose model: the detector it waits for. */
+  waitsOn?: string | null;
   canStop: boolean;
 }
 
@@ -53,9 +55,25 @@ export interface JobsSnapshot {
   gpu: GpuHolder | null;
   jobs: Job[];
   finished: Job[];
+  /** Projects whose models could not be read (a dropped network share). */
+  errors?: string[];
 }
 
 export const EMPTY_SNAPSHOT: JobsSnapshot = { gpu: null, jobs: [], finished: [] };
+
+/** Pending crop-and-zoom pose models that wait on this training run as their detector:
+ * they fail once it is stopped. */
+export function modelsWaitingOn(snapshot: JobsSnapshot, job: Job): string[] {
+  if (job.kind !== 'training' || !job.model) return [];
+  return snapshot.jobs
+    .filter(
+      (j) =>
+        j.kind === 'training' &&
+        j.projectKey === job.projectKey &&
+        j.waitsOn === job.model,
+    )
+    .map((j) => j.model ?? '');
+}
 
 const KIND_LABEL: Record<JobKind, string> = {
   inference: 'Inference',
