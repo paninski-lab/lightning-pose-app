@@ -31,6 +31,7 @@ import { Session } from '../../session.model';
 import { FineVideoService } from '../../utils/fine-video.service';
 import * as dfd from 'danfojs';
 import { PredictionFile } from '../../prediction-file';
+import { PredictionLookup } from './prediction-lookup';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ZoomableContentComponent } from '../../zoomable-content.component';
 import { fittedMediaHeight } from '../../fitted-media-height';
@@ -118,23 +119,33 @@ export class ViewerCenterPanelComponent implements OnChanges {
   private predictionFiles = new Map<PredictionFile, dfd.DataFrame>();
   private ffprobeData = new Map<string, VideoMetadata>();
 
+  /** One lookup per predictions DataFrame, built the first time it is drawn. */
+  private predictionLookups = new WeakMap<dfd.DataFrame, PredictionLookup>();
+
+  private lookupFor(predictions: dfd.DataFrame): PredictionLookup {
+    let lookup = this.predictionLookups.get(predictions);
+    if (!lookup) {
+      lookup = PredictionLookup.fromDataFrame(predictions);
+      this.predictionLookups.set(predictions, lookup);
+    }
+    return lookup;
+  }
+
   private buildKeypoint(
     keypointName: string,
     predictions: dfd.DataFrame,
     modelKey: string,
   ): ViewerKeypoint {
+    const lookup = this.lookupFor(predictions);
+    const series = lookup.keypoint(keypointName);
+    const frame = computed(() => lookup.clampFrame(this.currentFrame()));
     return {
       id: `${keypointName}-${modelKey}`,
       name: keypointName,
       hoverText: computed(() => {
-        const i = Math.min(
-          Math.max(this.currentFrame(), 0),
-          predictions.index.length - 1,
-        );
-        const likelihoodKey = new Pair(keypointName, 'likelihood').toMapKey();
-        if (predictions.columns.includes(likelihoodKey)) {
-          const likelihood = predictions.at(i.toString(), likelihoodKey) as number;
-          return `${keypointName}: ${parseFloat(likelihood.toFixed(3))}`;
+        const likelihood = series?.likelihood;
+        if (likelihood) {
+          return `${keypointName}: ${parseFloat(likelihood[frame()].toFixed(3))}`;
         }
         return keypointName;
       }),
@@ -146,32 +157,13 @@ export class ViewerCenterPanelComponent implements OnChanges {
       }),
       modelKey,
       position: computed(() => {
-        const i = Math.min(
-          Math.max(this.currentFrame(), 0),
-          predictions.index.length - 1,
-        );
-        const x = predictions.at(
-          i.toString(),
-          new Pair(keypointName, 'x').toMapKey(),
-        ) as number;
-        const y = predictions.at(
-          i.toString(),
-          new Pair(keypointName, 'y').toMapKey(),
-        ) as number;
-        return { x, y };
+        const i = frame();
+        return { x: series ? series.x[i] : NaN, y: series ? series.y[i] : NaN };
       }),
       isVisible: computed(() => {
-        const i = Math.min(
-          Math.max(this.currentFrame(), 0),
-          predictions.index.length - 1,
-        );
-        const likelihoodKey = new Pair(keypointName, 'likelihood').toMapKey();
-        if (predictions.columns.includes(likelihoodKey)) {
-          const likelihood = predictions.at(
-            i.toString(),
-            likelihoodKey,
-          ) as number;
-          return likelihood >= this.viewOptions.likelihoodThreshold();
+        const likelihood = series?.likelihood;
+        if (likelihood) {
+          return likelihood[frame()] >= this.viewOptions.likelihoodThreshold();
         }
         return true;
       }),

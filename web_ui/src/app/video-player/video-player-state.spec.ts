@@ -275,9 +275,76 @@ describe('VideoPlayerState', () => {
       expect(el.currentTime * 30).toBeCloseTo(150.5, 6);
     });
   });
+
+  describe('playback follows the presented frame (#235)', () => {
+    it('publishes the frame requestVideoFrameCallback presents, not currentTime', () => {
+      const { el, player } = mockVideoPlayer({ videoFrames: true });
+      state.registerVideoPlayer(player);
+      state.isPlaying.next(true);
+      TestBed.tick();
+
+      // The media clock reads frame 60; the browser presents frame 62.
+      el.currentTime = 60.2 / 30;
+      el.presentFrame(62 / 30);
+      expect(state.currentFrameSignal()).toBe(62);
+
+      el.presentFrame(63 / 30);
+      expect(state.currentFrameSignal()).toBe(63);
+    });
+
+    it('stops following presented frames once paused', () => {
+      const { el, player } = mockVideoPlayer({ videoFrames: true });
+      state.registerVideoPlayer(player);
+      state.isPlaying.next(true);
+      TestBed.tick();
+      el.currentTime = 40.5 / 30;
+      el.presentFrame(40 / 30);
+
+      state.isPlaying.next(false);
+      TestBed.tick();
+      el.fireSeeked();
+      TestBed.tick();
+      expect(el.pendingVideoFrameCallbacks()).toBe(0);
+
+      el.presentFrame(90 / 30);
+      expect(state.currentFrameSignal()).toBe(40);
+    });
+
+    it('pausing still settles counter, overlay and picture on one frame (#225)', () => {
+      const { el, player } = mockVideoPlayer({ videoFrames: true });
+      state.registerVideoPlayer(player);
+      state.isPlaying.next(true);
+      TestBed.tick();
+
+      el.presentFrame(63 / 30);
+      el.currentTime = 2.1171;
+      state.isPlaying.next(false);
+      TestBed.tick();
+      el.fireSeeked();
+      TestBed.tick();
+
+      expect(state.currentFrameSignal()).toBe(63);
+      expect(el.currentTime * 30).toBeCloseTo(63.5, 6);
+    });
+
+    it('polls currentTime each animation frame when requestVideoFrameCallback is missing', async () => {
+      const { el, player } = mockVideoPlayer();
+      state.registerVideoPlayer(player);
+      state.isPlaying.next(true);
+      TestBed.tick();
+
+      el.currentTime = 75.2 / 30;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(state.currentFrameSignal()).toBe(75);
+
+      state.isPlaying.next(false);
+      TestBed.tick();
+    });
+  });
 });
 
-function mockVideoPlayer() {
+function mockVideoPlayer({ videoFrames = false } = {}) {
   const listeners = new Map<string, Set<() => void>>();
   const el = {
     currentTime: 0,
@@ -295,8 +362,31 @@ function mockVideoPlayer() {
       [...(listeners.get('seeked') ?? [])].forEach((fn) => fn());
     },
   };
+  // requestVideoFrameCallback, when asked for: presentFrame() runs the
+  // callbacks waiting for the next frame, as the browser does.
+  const frameCallbacks = new Map<number, VideoFrameRequestCallback>();
+  let nextHandle = 1;
+  const videoFrameApi = {
+    requestVideoFrameCallback(fn: VideoFrameRequestCallback) {
+      frameCallbacks.set(nextHandle, fn);
+      return nextHandle++;
+    },
+    cancelVideoFrameCallback(handle: number) {
+      frameCallbacks.delete(handle);
+    },
+  };
+  const mock = Object.assign(el, videoFrames ? videoFrameApi : {}, {
+    presentFrame(mediaTime: number) {
+      const waiting = [...frameCallbacks.values()];
+      frameCallbacks.clear();
+      waiting.forEach((fn) =>
+        fn(performance.now(), { mediaTime } as VideoFrameCallbackMetadata),
+      );
+    },
+    pendingVideoFrameCallbacks: () => frameCallbacks.size,
+  });
   return {
-    el,
-    player: { videoElement: { nativeElement: el } } as any,
+    el: mock,
+    player: { videoElement: { nativeElement: mock } } as any,
   };
 }
