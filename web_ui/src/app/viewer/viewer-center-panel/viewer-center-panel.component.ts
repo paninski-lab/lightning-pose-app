@@ -49,7 +49,6 @@ import {
 
 import { ViewerViewOptionsService } from '../viewer-view-options.service';
 import { frameRateMismatchWarning } from './frame-rate-warning';
-import { predictedKeypoints } from './predicted-keypoints';
 import { FFProbeInfoComponent } from '../../video-player/ffprobe-info/ffprobe-info.component';
 import {
   DropdownComponent,
@@ -352,13 +351,15 @@ export class ViewerCenterPanelComponent implements OnChanges {
           metadata: ffprobeData.get(view),
           keypoints: signal(
             pfiles.flatMap((pf) => {
-              const predictions = predictionFileCache.get(pf) as dfd.DataFrame;
-              return predictedKeypoints(
-                this.enabledViewsKeypoints.keypointsShown(),
-                predictions.columns,
-              ).map((keypoint) =>
-                this.buildKeypoint(keypoint, predictions, pf.modelKey),
-              );
+              return this.enabledViewsKeypoints
+                .keypointsShown()
+                .map((keypoint) => {
+                  return this.buildKeypoint(
+                    keypoint,
+                    predictionFileCache.get(pf) as dfd.DataFrame,
+                    pf.modelKey,
+                  );
+                });
             }),
           ),
         };

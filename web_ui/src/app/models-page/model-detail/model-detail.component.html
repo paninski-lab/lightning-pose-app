@@ -35,14 +35,7 @@
         >
         <app-path-display [path]="modelFilePath()" />
       </div>
-      @if (model.model_kind === "pretrained") {
-        <p class="text-sm opacity-70 mb-2">
-          A ready-made model published by Lightning Pose. Its weights are in the
-          Hugging Face download cache on this computer, not in this folder;
-          Lightning Pose downloads them again when a computer doesn't have them.
-        </p>
-      }
-      <pre class="text-xs"><code [appHighlight]="configContent() | yaml" [language]="'yaml'"></code></pre>
+      <pre class="text-xs"><code [appHighlight]="(model.config || model.ensemble_config) | yaml" [language]="'yaml'"></code></pre>
     } @else {
       <pre class="text-xs"><code [appHighlight]="null | yaml" [language]="'yaml'"></code></pre>
     }

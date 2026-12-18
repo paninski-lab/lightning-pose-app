@@ -60,8 +60,6 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
     const isEks = model?.model_kind === 'eks';
 
     const tabs = [{ id: 'config', label: 'Config' }];
-    // A ready-made model was never trained here: no logs or training curves.
-    if (model?.model_kind === 'pretrained') return tabs;
 
     if (!isEks) {
       tabs.push({ id: 'logs', label: 'Logs' });
@@ -76,20 +74,9 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
   });
 
   protected configLabel = computed(() => {
-    const kind = this.selectedModel()?.model_kind;
-    if (kind === 'eks') return 'ensemble.yaml';
-    if (kind === 'pretrained') return 'pretrained.yaml';
-    return 'config.yaml';
-  });
-
-  /** What the Config tab shows: config.yaml, ensemble.yaml or pretrained.yaml. */
-  protected configContent = computed(() => {
-    const model = this.selectedModel();
-    if (!model) return null;
-    if (model.model_kind === 'pretrained') {
-      return { model: model.pretrained_name };
-    }
-    return model.config || model.ensemble_config;
+    return this.selectedModel()?.model_kind === 'eks'
+      ? 'ensemble.yaml'
+      : 'config.yaml';
   });
 
   protected mc_util = computed(() => {
@@ -132,9 +119,8 @@ export class ModelDetailComponent implements OnChanges, OnDestroy {
       return;
     }
 
-    // EKS and ready-made models have no training logs — skip log polling
-    const kind = this.selectedModel()?.model_kind;
-    if (kind === 'eks' || kind === 'pretrained') {
+    // EKS models have no training logs — skip log polling
+    if (this.selectedModel()?.model_kind === 'eks') {
       return;
     }
 
