@@ -76,6 +76,15 @@ def scheduler_env(tmp_path, monkeypatch, override_config, register_project):
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("LP_SYSTEM_DIR", str(override_config.LP_SYSTEM_DIR))
+    # A GPU lock of the test's own, not the machine-wide one in /tmp (another LPA on this
+    # machine may be training): the scheduler process reads these from the environment.
+    from litpose_app.utils import gpu_lock
+
+    lock_path, task_path = str(tmp_path / "gpu.lock"), str(tmp_path / "gpu_task.json")
+    monkeypatch.setenv("LITPOSE_GPU_LOCK_PATH", lock_path)
+    monkeypatch.setenv("LITPOSE_GPU_TASK_PATH", task_path)
+    monkeypatch.setattr(gpu_lock, "GPU_LOCK_PATH", lock_path)
+    monkeypatch.setattr(gpu_lock, "GPU_TASK_PATH", task_path)
     src = Path(__file__).resolve().parent.parent / "src"
     monkeypatch.setenv("PYTHONPATH", f"{src}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
 
@@ -199,4 +208,37 @@ def test_server_shutdown_stops_scheduler_training_and_inference(scheduler_env, t
             # Windows terminate skips the scheduler's cleanup; the next start marks it.
             assert _status(model_dir)["status"] == "FAILED"
     finally:
+        _kill_leftovers(pids)
+
+
+@posix_only
+def test_stop_from_jobs_screen_ends_training_frees_the_gpu_and_keeps_it_canceled(
+    scheduler_env, client
+):
+    """Stop on the Jobs screen (#250): the scheduler that runs it lets go of the GPU, and
+    its dead-PID check does not turn the stopped run into a failed one."""
+    from litpose_app.utils import gpu_lock
+
+    model_dir = scheduler_env
+    project_key = model_dir.parent.parent.parent.name  # <tmp>/<key>/data/models/m1
+    (model_dir / "train_status.json").write_text(json.dumps({"status": "PENDING"}))
+    scheduler = _start_scheduler()
+    pids: list[int] = []
+    try:
+        pids = _training_pids(model_dir)
+        job_id = f"train:{project_key}:{model_dir.name}"
+        listed = client.post("/app/v0/rpc/listJobs", json={}).json()
+        assert listed["gpu"]["taskId"] == job_id and listed["gpu"]["ours"] is True
+
+        assert client.post("/app/v0/rpc/stopJob", json={"id": job_id}).status_code == 200
+        assert all(_gone(p) for p in pids), "training still running after Stop"
+        assert gpu_lock.GPU_TASK_PATH != "/tmp/litpose_gpu_task.json"
+        assert _wait_for(lambda: gpu_lock.read_gpu_task() is None), "GPU still held after Stop"
+        # A few scheduler polls later the run is still CANCELED, not FAILED.
+        time.sleep(5)
+        assert _status(model_dir)["status"] == "CANCELED"
+        assert scheduler.poll() is None
+    finally:
+        scheduler.kill()
+        scheduler.wait()
         _kill_leftovers(pids)

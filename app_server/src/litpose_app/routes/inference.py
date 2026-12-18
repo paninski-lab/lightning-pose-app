@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import cropzoom, deps
+from .. import cropzoom, deps, jobs
 from ..calibration_paths import calibration_for_session
 from ..datatypes import Project
 from ..deps import ProjectInfoGetter
@@ -110,12 +110,28 @@ def get_or_create_status(task_id: str) -> InferenceTaskStatus:
     return copy.deepcopy(s)
 
 
+# Inference status → Jobs screen state.
+_JOB_STATE = {
+    "PENDING": jobs.JobState.WAITING,
+    "WAITING": jobs.JobState.WAITING,
+    "RUNNING": jobs.JobState.RUNNING,
+    "COMPLETED": jobs.JobState.COMPLETED,
+    "FAILED": jobs.JobState.FAILED,
+    "CANCELLED": jobs.JobState.STOPPED,
+}
+
+
 def set_status(task_id: str, **kwargs) -> None:
-    """Update fields on the task's InferenceTaskStatus in-place (thread-safe)."""
+    """Update fields on the task's InferenceTaskStatus in-place (thread-safe), and on its
+    row in the Jobs screen."""
     with _status_lock:
         st = _get_or_create_status_nolock(task_id)
         for k, v in kwargs.items():
             setattr(st, k, v)
+        job_fields = {k: v for k, v in kwargs.items() if k in ("completed", "total", "message", "error")}
+        if "status" in kwargs:
+            job_fields["state"] = _JOB_STATE[kwargs["status"]]
+        jobs.update(task_id, **job_fields)
 
 
 def _status_snapshot_dict(task_id: str) -> dict:
@@ -532,6 +548,16 @@ def _start_batch_inference_background(
 
     steps = plan.steps
     total = len(steps)
+    jobs.register(
+        task_id,
+        jobs.JobKind.INFERENCE,
+        project_key=project_key,
+        model=_plan_models(steps),
+        inputs=_plan_inputs(steps),
+        state=jobs.JobState.WAITING,
+        unit="steps",
+        stop=lambda: cancel_inference_task(task_id),
+    )
     set_status(task_id, status=InferenceStatus.WAITING, completed=0, total=total, error=None)
 
     def _run() -> None:
@@ -556,6 +582,26 @@ def _start_batch_inference_background(
     with _status_lock:
         _futures_by_task[task_id] = future
     return future
+
+
+def _plan_models(steps: list[InferStep]) -> str | None:
+    """The models a plan runs, as the user chose them (an EKS model, not its members)."""
+    names: list[str] = []
+    for step in steps:
+        name = (step.member_of or step.model_dir).name
+        if name not in names:
+            names.append(name)
+    return ", ".join(names) or None
+
+
+def _plan_inputs(steps: list[InferStep]) -> str | None:
+    """How many videos and sessions a plan reads, e.g. "4 videos (2 sessions)"."""
+    videos = {p for step in steps for p in step.video_paths}
+    sessions = {step.session for step in steps}
+    if not sessions:
+        return None
+    v = f"{len(videos)} video{'s' if len(videos) != 1 else ''}"
+    return f"{v} ({len(sessions)} session{'s' if len(sessions) != 1 else ''})"
 
 
 def _is_cancelled(task_id: str) -> bool:
@@ -749,6 +795,7 @@ def cancel_inference_task(taskId: str) -> dict:
             return {"ok": True}
         _cancel_requests.add(taskId)
         st.status = InferenceStatus.CANCELLED
+        jobs.finish(taskId, jobs.JobState.STOPPED)
         proc = _active_procs_by_task.get(taskId)
         # Pin the helper's identity (PID and start time) while it still runs, so a PID
         # the OS hands to another process after the helper exits is never signalled.

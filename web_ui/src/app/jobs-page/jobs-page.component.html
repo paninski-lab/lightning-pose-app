@@ -1,0 +1,268 @@
+<div class="p-6 max-w-6xl w-full mx-auto flex flex-col gap-6 overflow-y-auto">
+  <header>
+    <h1 class="text-xl font-semibold">Jobs</h1>
+    <p class="text-sm opacity-70">
+      Every job this server runs, and all training on this machine. Another
+      server's inference shows only while it holds the GPU.
+    </p>
+  </header>
+
+  @for (error of readErrors(); track error) {
+    <div role="alert" class="alert alert-warning alert-soft">
+      {{ error }}. Its training runs are not listed.
+    </div>
+  }
+
+  @if (stopError()) {
+    <div role="alert" class="alert alert-error alert-soft">
+      {{ stopError() }}
+    </div>
+  }
+
+  @if (nothing()) {
+    <div
+      class="text-center p-8 opacity-70 border border-dashed border-base-content/30 rounded-box"
+    >
+      <p>No jobs are running or waiting on this machine.</p>
+      <p class="text-sm">
+        Training, inference, transcoding and frame extraction show here while
+        they run.
+      </p>
+    </div>
+  } @else {
+    @if (gpuJobs().length || foreignHolder()) {
+      <section aria-labelledby="jobs-gpu-heading">
+        <h2 id="jobs-gpu-heading" class="font-semibold mb-2">GPU</h2>
+        <table class="table table-sm">
+          <thead>
+            <tr>
+              <th>Job</th>
+              <th>Project</th>
+              <th>Model</th>
+              <th>Inputs</th>
+              <th>State</th>
+              <th>Started</th>
+              <th>Progress</th>
+              <th><span class="sr-only">Stop</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            @if (foreignHolder(); as gpu) {
+              <tr data-testid="foreign-holder">
+                <td>{{ gpu.type === "training" ? "Training" : "Inference" }}</td>
+                <td>{{ gpu.projectKey ?? "—" }}</td>
+                <td class="opacity-60">—</td>
+                <td class="opacity-60">—</td>
+                <td>
+                  <span class="badge badge-secondary whitespace-nowrap">Held by another server</span>
+                  @if (gpu.pid) {
+                    <div class="text-xs opacity-70">
+                      LPA process {{ gpu.pid }} on this machine
+                    </div>
+                  }
+                </td>
+                <td>
+                  @if (gpu.startedAt) {
+                    {{ gpu.startedAt * 1000 | date: "HH:mm" }}
+                  }
+                </td>
+                <td class="opacity-60 text-xs">Not known here</td>
+                <td>
+                  <div
+                    class="tooltip tooltip-left"
+                    data-tip="Stop it in the app that started it"
+                  >
+                    <button class="btn btn-xs" disabled>Stop</button>
+                  </div>
+                </td>
+              </tr>
+            }
+            @for (job of gpuJobs(); track job.id) {
+              <ng-container
+                [ngTemplateOutlet]="row"
+                [ngTemplateOutletContext]="{ $implicit: job, gpu: true }"
+              />
+            }
+          </tbody>
+        </table>
+      </section>
+    }
+
+    @if (otherJobs().length) {
+      <section aria-labelledby="jobs-other-heading">
+        <h2 id="jobs-other-heading" class="font-semibold mb-2">
+          Other jobs <span class="text-sm opacity-60">(this server)</span>
+        </h2>
+        <table class="table table-sm">
+          <thead>
+            <tr>
+              <th>Job</th>
+              <th>Project</th>
+              <th>Item</th>
+              <th>State</th>
+              <th>Started</th>
+              <th>Progress</th>
+              <th><span class="sr-only">Stop</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (job of otherJobs(); track job.id) {
+              <ng-container
+                [ngTemplateOutlet]="row"
+                [ngTemplateOutletContext]="{ $implicit: job, gpu: false }"
+              />
+            }
+          </tbody>
+        </table>
+      </section>
+    }
+  }
+
+  @if (finished().length) {
+    <section aria-labelledby="jobs-finished-heading">
+      <h2 id="jobs-finished-heading" class="font-semibold mb-2">
+        Finished
+        <span class="text-sm opacity-60">(since this server started)</span>
+      </h2>
+      <table class="table table-sm">
+        <tbody>
+          @for (job of finished(); track job.id) {
+            <tr>
+              <td>{{ kindLabel(job.kind) }}</td>
+              <td>{{ job.projectKey ?? "—" }}</td>
+              <td>{{ job.model ?? job.inputs ?? "—" }}</td>
+              <td>
+                <span class="badge badge-sm whitespace-nowrap {{ stateBadge(job.state) }}">{{
+                  stateLabel(job.state)
+                }}</span>
+                @if (job.finishedAt) {
+                  <span class="text-xs opacity-60 ml-1">{{
+                    job.finishedAt * 1000 | date: "HH:mm"
+                  }}</span>
+                }
+                @if (job.error) {
+                  <div class="text-xs text-error">{{ job.error }}</div>
+                }
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </section>
+  }
+</div>
+
+<ng-template #row let-job let-gpu="gpu">
+  <tr [attr.data-job-id]="job.id">
+    <td>
+      {{ kindLabel(job.kind) }}
+      @if (
+        job.message &&
+        job.state === "RUNNING" &&
+        job.message !== kindLabel(job.kind)
+      ) {
+        <div class="text-xs opacity-70">{{ job.message }}</div>
+      }
+    </td>
+    <td>{{ job.projectKey ?? "—" }}</td>
+    @if (gpu) {
+      <td>{{ job.model ?? "—" }}</td>
+    }
+    <td>{{ job.inputs ?? "—" }}</td>
+    <td>
+      <span
+        class="badge badge-sm whitespace-nowrap {{ stateBadge(job.state) }}"
+        data-testid="job-state"
+      >
+        {{ stateLabel(job.state) }}{{ holdsGpu(job) ? " · holds GPU" : "" }}
+      </span>
+      @if (job.state === "WAITING" && holderText()) {
+        <div class="text-xs opacity-70">Behind: {{ holderText() }}</div>
+      } @else if (job.state === "PENDING" && job.message) {
+        <div class="text-xs opacity-70">{{ job.message }}</div>
+      }
+    </td>
+    <td>
+      @if (job.startedAt) {
+        {{ job.startedAt * 1000 | date: "HH:mm" }}
+      } @else if (job.queuedAt) {
+        <span class="opacity-70" data-testid="queued-at"
+          >Queued {{ job.queuedAt * 1000 | date: "HH:mm" }}</span
+        >
+      } @else {
+        —
+      }
+    </td>
+    <td>
+      @if (job.total) {
+        <progress
+          class="progress progress-primary w-28"
+          [value]="job.completed ?? 0"
+          [max]="job.total"
+        ></progress>
+        <span class="text-xs opacity-70 ml-1"
+          >{{ job.completed ?? 0 }} / {{ job.total }} {{ job.unit }}</span
+        >
+      } @else {
+        <span class="opacity-60">—</span>
+      }
+    </td>
+    <td>
+      @if (job.canStop) {
+        <button
+          class="btn btn-xs btn-error btn-outline"
+          [attr.aria-label]="'Stop ' + jobName(job)"
+          (click)="askStop(job)"
+        >
+          Stop
+        </button>
+      }
+    </td>
+  </tr>
+</ng-template>
+
+<dialog #confirmDialog class="modal" aria-labelledby="stop-job-title">
+  <div class="modal-box">
+    @if (pendingStop(); as job) {
+      <h3 id="stop-job-title" class="font-semibold text-lg">
+        Stop {{ jobName(job) }}{{ job.projectKey ? " (" + job.projectKey + ")" : "" }}?
+      </h3>
+      <p class="py-3 text-sm">
+        @switch (job.kind) {
+          @case ("training") {
+            Its processes end and the model is marked Stopped. It can't be
+            resumed; train it again to continue.
+            @if (dependents().length) {
+              <span class="block mt-2 text-warning" data-testid="dependents">
+                Crop-and-zoom models waiting for it as their detector will fail:
+                {{ dependents().join(", ") }}.
+              </span>
+            }
+          }
+          @case ("inference") {
+            Its processes end. Predictions already written are kept.
+          }
+          @case ("transcode") {
+            ffmpeg ends and the output written so far is removed. The original
+            video is kept.
+          }
+          @default {
+            The job ends.
+          }
+        }
+      </p>
+    }
+    <div class="modal-action">
+      <button class="btn" (click)="cancelStop()" [disabled]="stopping()">
+        Keep running
+      </button>
+      <button
+        class="btn btn-error"
+        (click)="confirmStop()"
+        [disabled]="stopping()"
+      >
+        Stop
+      </button>
+    </div>
+  </div>
+</dialog>

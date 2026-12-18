@@ -5,21 +5,29 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
+import time
 from collections.abc import Generator
 from pathlib import Path
 
 import portalocker
 
-GPU_LOCK_PATH = "/tmp/litpose_gpu.lock"
-GPU_TASK_PATH = "/tmp/litpose_gpu_task.json"
+# Machine-wide by default. Tests that start a real train scheduler point these elsewhere
+# (the scheduler is a separate process, so it reads them from the environment).
+GPU_LOCK_PATH = os.environ.get("LITPOSE_GPU_LOCK_PATH", "/tmp/litpose_gpu.lock")
+GPU_TASK_PATH = os.environ.get("LITPOSE_GPU_TASK_PATH", "/tmp/litpose_gpu_task.json")
 
 logger = logging.getLogger(__name__)
 
 
 def _write_gpu_task(task_type: str, task_id: str, project_key: str | None = None) -> None:
-    """Atomically write current GPU task metadata to disk."""
+    """Atomically write current GPU task metadata to disk.
+
+    ``pid`` (the process holding the lock) and ``startedAt`` (epoch seconds) let another
+    server's Jobs screen say who holds the GPU and since when (#250).
+    """
     tmp = Path(GPU_TASK_PATH + ".tmp")
-    data = {"type": task_type, "taskId": task_id}
+    data = {"type": task_type, "taskId": task_id, "pid": os.getpid(), "startedAt": time.time()}
     if project_key:
         data["projectKey"] = project_key
     tmp.write_text(json.dumps(data))
