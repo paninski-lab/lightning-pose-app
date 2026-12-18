@@ -25,21 +25,27 @@ import {
 const POLL_MS = 2000;
 
 /**
- * "Ready-made models" on the Models page: Mighty Mouse, published by LP. Pick a size,
- * confirm the non-commercial licence once per computer, and the model is added to the
- * project (`models/<name>/pretrained.yaml`) and downloaded with LP.
+ * New model → Mighty Mouse on the Models page: the ready-made mouse model LP publishes.
+ * Pick a size, confirm the non-commercial licence once per computer, and the model is
+ * added to the project (`models/<name>/pretrained.yaml`) and downloaded with LP.
+ *
+ * The download runs on the server: closing the dialog does not stop it. The model is in
+ * the project (and the list) as soon as it is added; opening the dialog again shows the
+ * download's progress.
  */
 @Component({
-  selector: 'app-pretrained-models-card',
+  selector: 'app-mighty-mouse-dialog',
   imports: [AlertDialogComponent, AlertHeaderComponent, AlertFooterComponent],
-  templateUrl: './pretrained-models-card.component.html',
+  templateUrl: './mighty-mouse-dialog.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class PretrainedModelsCardComponent {
+export class MightyMouseDialogComponent {
   /** The project's models, to tell which ready-made ones it already has. */
   projectModels = input<Partial<ModelListResponseEntry>[]>([]);
   /** A model was added; its path in the models folder. */
   added = output<string>();
+  /** Closed (✕ or Close). */
+  done = output<void>();
 
   private sessionService = inject(SessionService);
 
@@ -81,7 +87,9 @@ export class PretrainedModelsCardComponent {
         this.pollTimer = setTimeout(() => void this.refresh(), POLL_MS);
       }
     } catch {
-      this.actionError.set('Could not ask Lightning Pose about ready-made models.');
+      this.actionError.set(
+        'Could not ask Lightning Pose about ready-made models.',
+      );
     }
   }
 
@@ -146,5 +154,7 @@ export class PretrainedModelsCardComponent {
 
 function errorText(e: unknown): string {
   const detail = (e as { error?: { detail?: unknown } })?.error?.detail;
-  return typeof detail === 'string' && detail ? detail : 'Something went wrong.';
+  return typeof detail === 'string' && detail
+    ? detail
+    : 'Something went wrong.';
 }

@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { PretrainedModelsCardComponent } from './pretrained-models-card.component';
+import { MightyMouseDialogComponent } from './mighty-mouse-dialog.component';
 import { PretrainedCatalog, SessionService } from '../../session.service';
 import { ModelListResponseEntry } from '../../modelconf';
 
@@ -28,11 +28,12 @@ function catalog(over: Partial<PretrainedCatalog> = {}): PretrainedCatalog {
   };
 }
 
-describe('PretrainedModelsCardComponent', () => {
-  let fixture: ComponentFixture<PretrainedModelsCardComponent>;
+describe('MightyMouseDialogComponent', () => {
+  let fixture: ComponentFixture<MightyMouseDialogComponent>;
   let session: jasmine.SpyObj<SessionService>;
   let el: HTMLElement;
   let added: string[];
+  let closed: number;
 
   async function render(
     cat: PretrainedCatalog,
@@ -47,20 +48,26 @@ describe('PretrainedModelsCardComponent', () => {
     session.addPretrainedModel.and.callFake(async (name: string) => name);
     session.downloadPretrainedModel.and.resolveTo();
     await TestBed.configureTestingModule({
-      imports: [PretrainedModelsCardComponent],
+      imports: [MightyMouseDialogComponent],
       providers: [{ provide: SessionService, useValue: session }],
     }).compileComponents();
-    fixture = TestBed.createComponent(PretrainedModelsCardComponent);
+    fixture = TestBed.createComponent(MightyMouseDialogComponent);
     fixture.componentRef.setInput('projectModels', models);
     added = [];
     fixture.componentInstance.added.subscribe((p) => added.push(p));
+    closed = 0;
+    fixture.componentInstance.done.subscribe(() => closed++);
     await settle();
     el = fixture.nativeElement;
   }
 
+  /**
+   * Let the mocked RPCs answer. Not `whenStable()`: while a download runs the dialog
+   * asks for progress every 2 s, so the zone is never stable.
+   */
   async function settle() {
     fixture.detectChanges();
-    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r));
     fixture.detectChanges();
   }
 
@@ -72,13 +79,49 @@ describe('PretrainedModelsCardComponent', () => {
     return b;
   }
 
+  /** The licence prompt, open on top of the Mighty Mouse dialog. */
+  function licenceDialog(): HTMLDialogElement | null {
+    return el.querySelector('app-alert-dialog dialog');
+  }
+
+  /** The dialog's own buttons other than closing it. */
+  function actionButtons(): HTMLButtonElement[] {
+    return Array.from(el.querySelectorAll('button')).filter(
+      (b) =>
+        b.getAttribute('aria-label') !== 'Close' &&
+        !/^\s*Close\s*$/.test(b.textContent ?? ''),
+    );
+  }
+
   afterEach(() => fixture?.destroy());
+
+  it('closes from ✕ and from Close', async () => {
+    await render(catalog());
+    el.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+    button(/^\s*Close\s*$/).click();
+    expect(closed).toBe(2);
+  });
+
+  it('shows the download in progress with nothing to click but Close', async () => {
+    const cat = catalog({ license_accepted: true });
+    cat.models[0].downloading = true;
+    await render(cat, [
+      {
+        model_relative_path: BASE,
+        model_kind: 'pretrained',
+        pretrained_name: BASE,
+      },
+    ]);
+    expect(el.textContent).toContain('Downloading 345 MB');
+    expect(el.textContent).toContain('In this project');
+    expect(actionButtons().length).toBe(0);
+  });
 
   it('says to update Lightning Pose when the installed LP has no ready-made models', async () => {
     await render(catalog({ available: false, models: [] }));
     expect(el.textContent).toContain('2.5.0');
     expect(el.querySelectorAll('input[type="radio"]').length).toBe(0);
-    expect(el.querySelectorAll('button').length).toBe(0);
+    expect(actionButtons().length).toBe(0);
   });
 
   it('confirms the licence once, then adds and downloads the default (base) model', async () => {
@@ -90,8 +133,7 @@ describe('PretrainedModelsCardComponent', () => {
 
     button(/Download \(345 MB\) and add/).click();
     await settle();
-    const dialog = el.querySelector('dialog')!;
-    expect(dialog.textContent).toContain('non-commercial');
+    expect(licenceDialog()!.textContent).toContain('non-commercial');
     expect(session.addPretrainedModel).not.toHaveBeenCalled();
 
     button(/I agree/).click();
@@ -99,7 +141,7 @@ describe('PretrainedModelsCardComponent', () => {
     expect(session.addPretrainedModel).toHaveBeenCalledWith(BASE, true);
     expect(session.downloadPretrainedModel).toHaveBeenCalledWith(BASE);
     expect(added).toEqual([BASE]);
-    expect(el.querySelector('dialog')).toBeNull();
+    expect(licenceDialog()).toBeNull();
   });
 
   it('cancelling the licence adds and downloads nothing', async () => {
@@ -108,7 +150,7 @@ describe('PretrainedModelsCardComponent', () => {
     await settle();
     button(/Cancel/).click();
     await settle();
-    expect(el.querySelector('dialog')).toBeNull();
+    expect(licenceDialog()).toBeNull();
     expect(session.addPretrainedModel).not.toHaveBeenCalled();
     expect(session.downloadPretrainedModel).not.toHaveBeenCalled();
   });
@@ -123,7 +165,7 @@ describe('PretrainedModelsCardComponent', () => {
     await settle();
     button(/^\s*Add to project\s*$/).click();
     await settle();
-    expect(el.querySelector('dialog')).toBeNull();
+    expect(licenceDialog()).toBeNull();
     expect(session.addPretrainedModel).toHaveBeenCalledWith(SMALL, false);
     expect(session.downloadPretrainedModel).not.toHaveBeenCalled();
     expect(added).toEqual([SMALL]);
@@ -133,7 +175,11 @@ describe('PretrainedModelsCardComponent', () => {
     const cat = catalog({ license_accepted: true });
     cat.models[0].downloaded = true;
     await render(cat, [
-      { model_relative_path: BASE, model_kind: 'pretrained', pretrained_name: BASE },
+      {
+        model_relative_path: BASE,
+        model_kind: 'pretrained',
+        pretrained_name: BASE,
+      },
     ]);
     expect(el.textContent).toContain('In this project');
     expect(
@@ -158,7 +204,11 @@ describe('PretrainedModelsCardComponent', () => {
     const cat = catalog();
     cat.models[0].downloaded = true;
     await render(cat, [
-      { model_relative_path: BASE, model_kind: 'pretrained', pretrained_name: BASE },
+      {
+        model_relative_path: BASE,
+        model_kind: 'pretrained',
+        pretrained_name: BASE,
+      },
     ]);
     button(/Confirm licence/).click();
     await settle();
@@ -172,7 +222,11 @@ describe('PretrainedModelsCardComponent', () => {
     const cat = catalog({ license_accepted: true });
     cat.models[0].error = 'Could not reach huggingface.co';
     await render(cat, [
-      { model_relative_path: BASE, model_kind: 'pretrained', pretrained_name: BASE },
+      {
+        model_relative_path: BASE,
+        model_kind: 'pretrained',
+        pretrained_name: BASE,
+      },
     ]);
     expect(el.querySelector('[role="alert"]')?.textContent).toContain(
       'huggingface.co',

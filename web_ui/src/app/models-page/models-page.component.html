@@ -13,7 +13,12 @@
       <div class="flex gap-2 items-center m-4">
         <app-dropdown #createDropdown>
           <app-dropdown-trigger>
-            <button appDropdownTrigger class="btn btn-soft btn-primary" tabindex="0">
+            <button
+              appDropdownTrigger
+              class="btn btn-soft btn-primary"
+              tabindex="0"
+              (click)="refreshPretrainedCatalog()"
+            >
               New model
             </button>
           </app-dropdown-trigger>
@@ -51,6 +56,20 @@
                   </div>
                 </div>
               </li>
+              <li
+                class="list-row cursor-pointer hover:bg-base-200 rounded-box"
+                (click)="
+                  isMightyMouseDialogOpen.set(true); createDropdown.close()
+                "
+              >
+                <div class="flex items-center justify-center text-primary">
+                  <span class="material-icons">pets</span>
+                </div>
+                <div>
+                  <div>Mighty Mouse</div>
+                  <div class="text-xs opacity-60">{{ mightyMouseNote() }}</div>
+                </div>
+              </li>
             </ul>
           </app-dropdown-content>
         </app-dropdown>
@@ -61,11 +80,6 @@
           Run inference on all sessions
         </button>
       </div>
-
-      <app-pretrained-models-card
-        [projectModels]="modelsList.models().models"
-        (added)="handlePretrainedAdded($event)"
-      />
 
       <div class="overflow-auto max-h-5/6">
         <app-models-list
@@ -89,6 +103,13 @@
   <app-create-eks-model-dialog
     (done)="handleCreateEksModelDialogDone($event)"
   ></app-create-eks-model-dialog>
+}
+@if (isMightyMouseDialogOpen()) {
+  <app-mighty-mouse-dialog
+    [projectModels]="projectModels()"
+    (added)="handlePretrainedAdded($event)"
+    (done)="handleMightyMouseDialogDone()"
+  ></app-mighty-mouse-dialog>
 }
 @if (isRunModelInferenceDialogOpen()) {
   <app-run-model-inference-dialog
