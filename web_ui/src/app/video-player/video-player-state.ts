@@ -56,10 +56,12 @@ export class VideoPlayerState {
 
   private videoPlayers: VideoTileComponent[] = [];
 
-  // during playback, the animation frame subscription that syncs currentTime.
+  // during playback, the video frame (or animation frame) sync of currentTime.
   private syncSubscription: Subscription | null = null;
   /** Time playback last published; a different `currentTime` on pause means something else set it. */
   private lastPlaybackTime: number | null = null;
+  /** Time of the last frame `requestVideoFrameCallback` presented in this playback. */
+  private presentedPlaybackTime: number | null = null;
 
   /** Latest frame requested by step/jump while a video seek is in flight. */
   private pendingFrame: number | null = null;
@@ -129,6 +131,15 @@ export class VideoPlayerState {
 
   toggleIsPlaying() {
     if (this.duration() <= 0) return;
+    if (this.isPlaying.value) {
+      // Stop the videos and the sync on the click or key press itself. The
+      // isPlaying effect runs a refresh or more later, and the videos played
+      // on until then, so the counter moved past the frame you paused on.
+      this.stopSyncObservable();
+      this.videoPlayers.forEach((videoPlayer) => {
+        videoPlayer.videoElement?.nativeElement.pause();
+      });
+    }
     this.isPlaying.next(!this.isPlaying.value);
   }
 
@@ -285,6 +296,7 @@ export class VideoPlayerState {
     // Until the sync publishes, the time playback started from counts as
     // its own (a hidden tab may never run requestAnimationFrame).
     this.lastPlaybackTime = this.currentTime.value;
+    this.presentedPlaybackTime = null;
     // Call play on all video elements.
     // Hope they stay in sync.
     this.videoPlayers.forEach((videoPlayer) => {
@@ -307,11 +319,19 @@ export class VideoPlayerState {
     // primary video shows and seek every video to its middle, so the
     // counter, overlay and picture agree (#225). If something else set the
     // time when it paused (the slider), go there instead.
+    // With requestVideoFrameCallback, stay on the frame that was presented:
+    // the counter and overlay showed it, and `currentTime` can be 1-2 frames
+    // behind it (#235). Without it, or before any frame was presented, use
+    // the video's time.
     const stoppedByPlayback = this.currentTime.value === this.lastPlaybackTime;
+    const presentedTime = this.presentedPlaybackTime;
     this.lastPlaybackTime = null;
-    const time = stoppedByPlayback
-      ? (this.primaryVideo()?.currentTime ?? this.currentTime.value)
-      : this.currentTime.value;
+    this.presentedPlaybackTime = null;
+    const time = !stoppedByPlayback
+      ? this.currentTime.value
+      : (presentedTime ??
+        this.primaryVideo()?.currentTime ??
+        this.currentTime.value);
     this.seekToFrame(frameAtTime(time, this.fps()));
   }
 
@@ -335,9 +355,24 @@ export class VideoPlayerState {
     });
   }
 
+  /**
+   * During playback, publish the time of the frame the primary video shows.
+   *
+   * `requestVideoFrameCallback` runs as each video frame goes to the screen,
+   * and its `mediaTime` is that frame's time, so the overlay draws the frame
+   * the picture shows, in the same screen refresh. Polling `currentTime` on
+   * `requestAnimationFrame` (the fallback, for a browser without it) read a
+   * time 1-2 frames behind the picture, and the overlay was then drawn a
+   * refresh later still (#235).
+   */
   private startSyncObservable() {
     if (this.videoPlayers.length === 0) return;
     const primaryPlayer = this.videoPlayers[0];
+    const el = this.primaryVideo();
+    if (el && typeof el.requestVideoFrameCallback === 'function') {
+      this.startVideoFrameSync(el);
+      return;
+    }
 
     // Sync `currentTime` with `requestAnimationFrame`
     this.syncSubscription = timer(0, 0, animationFrameScheduler)
@@ -348,22 +383,26 @@ export class VideoPlayerState {
         }),
       )
       .subscribe((time) => {
-        if (time !== null) {
-          this.lastPlaybackTime = time;
-          this.currentTime.next(time); // Update BehaviorSubject
-        }
+        if (time !== null) this.publishPlaybackTime(time);
       });
-    /*
-    // If content ends while playing, we should update our state appropriately.
-    const contentEndSubscription = primaryPlayer.contentEnd.pipe(take(1)).subscribe(() => {
-      if (this.isPlaying.value) {
+  }
 
-        this.isPlaying.next(false);
-      }
-    });
-    // Unsubscribe contentEndSubscription when the sync subsubscription ends.
-    this.syncSubscription.add(contentEndSubscription);
-    */
+  private startVideoFrameSync(el: HTMLVideoElement) {
+    let handle = 0;
+    const onFrame: VideoFrameRequestCallback = (_now, metadata) => {
+      handle = el.requestVideoFrameCallback(onFrame);
+      this.presentedPlaybackTime = metadata.mediaTime;
+      this.publishPlaybackTime(metadata.mediaTime);
+    };
+    handle = el.requestVideoFrameCallback(onFrame);
+    this.syncSubscription = new Subscription(() =>
+      el.cancelVideoFrameCallback(handle),
+    );
+  }
+
+  private publishPlaybackTime(time: number) {
+    this.lastPlaybackTime = time;
+    this.currentTime.next(time);
   }
 
   private stopSyncObservable() {

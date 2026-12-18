@@ -31,6 +31,10 @@ import { Session } from '../../session.model';
 import { FineVideoService } from '../../utils/fine-video.service';
 import * as dfd from 'danfojs';
 import { PredictionFile } from '../../prediction-file';
+import {
+  keypointFrameSignals,
+  PredictionLookup,
+} from './prediction-lookup';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ZoomableContentComponent } from '../../zoomable-content.component';
 import { fittedMediaHeight } from '../../fitted-media-height';
@@ -118,26 +122,33 @@ export class ViewerCenterPanelComponent implements OnChanges {
   private predictionFiles = new Map<PredictionFile, dfd.DataFrame>();
   private ffprobeData = new Map<string, VideoMetadata>();
 
+  /** One lookup per predictions DataFrame, built the first time it is drawn. */
+  private predictionLookups = new WeakMap<dfd.DataFrame, PredictionLookup>();
+
+  private lookupFor(predictions: dfd.DataFrame): PredictionLookup {
+    let lookup = this.predictionLookups.get(predictions);
+    if (!lookup) {
+      lookup = PredictionLookup.fromDataFrame(predictions);
+      this.predictionLookups.set(predictions, lookup);
+    }
+    return lookup;
+  }
+
   private buildKeypoint(
     keypointName: string,
     predictions: dfd.DataFrame,
     modelKey: string,
   ): ViewerKeypoint {
+    const frameSignals = keypointFrameSignals(
+      this.lookupFor(predictions),
+      keypointName,
+      this.currentFrame,
+      this.viewOptions.likelihoodThreshold,
+    );
     return {
       id: `${keypointName}-${modelKey}`,
       name: keypointName,
-      hoverText: computed(() => {
-        const i = Math.min(
-          Math.max(this.currentFrame(), 0),
-          predictions.index.length - 1,
-        );
-        const likelihoodKey = new Pair(keypointName, 'likelihood').toMapKey();
-        if (predictions.columns.includes(likelihoodKey)) {
-          const likelihood = predictions.at(i.toString(), likelihoodKey) as number;
-          return `${keypointName}: ${parseFloat(likelihood.toFixed(3))}`;
-        }
-        return keypointName;
-      }),
+      hoverText: frameSignals.hoverText,
       color: computed((): [number, number, number] => {
         const mi = this.enabledViewsKeypoints.modelsShown().indexOf(modelKey);
         if (mi == 0) return [248, 113, 113]; //bg-red-400;
@@ -145,36 +156,8 @@ export class ViewerCenterPanelComponent implements OnChanges {
         return [224, 242, 254]; // bg-sky-100;
       }),
       modelKey,
-      position: computed(() => {
-        const i = Math.min(
-          Math.max(this.currentFrame(), 0),
-          predictions.index.length - 1,
-        );
-        const x = predictions.at(
-          i.toString(),
-          new Pair(keypointName, 'x').toMapKey(),
-        ) as number;
-        const y = predictions.at(
-          i.toString(),
-          new Pair(keypointName, 'y').toMapKey(),
-        ) as number;
-        return { x, y };
-      }),
-      isVisible: computed(() => {
-        const i = Math.min(
-          Math.max(this.currentFrame(), 0),
-          predictions.index.length - 1,
-        );
-        const likelihoodKey = new Pair(keypointName, 'likelihood').toMapKey();
-        if (predictions.columns.includes(likelihoodKey)) {
-          const likelihood = predictions.at(
-            i.toString(),
-            likelihoodKey,
-          ) as number;
-          return likelihood >= this.viewOptions.likelihoodThreshold();
-        }
-        return true;
-      }),
+      position: frameSignals.position,
+      isVisible: frameSignals.isVisible,
     };
   }
 
