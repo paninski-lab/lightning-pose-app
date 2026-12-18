@@ -36,7 +36,7 @@ from ..session_view import session_of
 from ..utils import predict_batch
 from ..utils.gpu_lock import gpu_lock_blocking, read_gpu_task
 from ..utils.process_tree import stop_process_tree
-from .pretrained import accepted_licenses, license_problem
+from .pretrained import accepted_licenses, cached_keypoint_mismatch, license_problem
 from .validate_files import calibration_file_issues
 
 logger = logging.getLogger(__name__)
@@ -365,12 +365,14 @@ def _build_infer_plan(
         if (name := read_pretrained(model_dir)) is not None:
             # Only the fixed names this app offers: not LP's moving alias, not a newer model
             # whose licence this app has never shown.
-            problem = license_problem(name, accepted_licenses)
+            # And not one whose downloaded keypoints differ from the project's.
+            problem = license_problem(name, accepted_licenses) or cached_keypoint_mismatch(name)
             if problem:
                 if (line := f"{model_dir.name} skipped: {problem}") not in blocked:
                     blocked.append(line)
                 return None
-            return ["--output-dir", str(model_dir)]
+            # Absolute: predict runs inside the model folder.
+            return ["--output-dir", str(Path(model_dir).resolve())]
         try:
             cz = cropzoom.read_cropzoom(model_dir)
             problem = cz and cropzoom.detector_problem(model_base, cz.detector)

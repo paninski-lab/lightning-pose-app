@@ -22,7 +22,8 @@ from litpose_app.calibration_paths import project_has_calibrations
 from litpose_app.cropzoom import CropZoomConfig
 from litpose_app.datatypes import Project
 from litpose_app.deps import ProjectInfoGetter
-from litpose_app.pretrained_model import read_pretrained
+from litpose_app.inference_only import reject_inference_only
+from litpose_app.pretrained_model import PRETRAINED_FILE, read_pretrained
 from litpose_app.project import ProjectUtil
 from litpose_app.project_deletion import model_folder_to_delete
 
@@ -114,15 +115,6 @@ class RenameModelRequest(BaseModel):
     projectKey: str
     modelRelativePath: str
     newModelName: str
-
-
-def reject_inference_only(project: Project, what: str) -> None:
-    """A 400 for an inference-only project, which runs only its pre-trained models."""
-    if project.config.pretrained is not None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"This project is inference only: it {what}. It runs its pre-trained models.",
-        )
 
 
 @router.post("/app/v0/rpc/createTrainTask")
@@ -479,6 +471,13 @@ def rename_model(
             status_code=status.HTTP_409_CONFLICT,
             detail="Crop-and-zoom models and their detectors can't be renamed: "
             "LP keeps their paths. Create a new model instead.",
+        )
+    # Its folder is named for the published model: the Pre-trained panel finds it there.
+    if (Path(model_dir) / PRETRAINED_FILE).is_file():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Pre-trained models can't be renamed: their folder is named for the "
+            "published model.",
         )
     shutil.move(model_dir, project.paths.model_dir / request.newModelName)
 

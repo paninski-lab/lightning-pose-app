@@ -758,6 +758,8 @@ def create_new_project(
             detail=f"{project_yaml_path} already exists. Use Add Existing for that folder.",
         )
     if family is not None:
+        # Also before anything is written, so a refused create leaves no project behind.
+        pretrained.check_folder_free(model_dir, request.pretrainedModel)
         pretrained.require_license(root_config, family, request.acceptLicense)
 
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -794,11 +796,12 @@ def create_new_project(
         yaml.safe_dump(new_yaml, f)
 
     model_dir.mkdir(parents=True, exist_ok=True)
+    if family is not None:
+        pretrained.add_to_project(model_dir, request.pretrainedModel)
 
     project_util.update_project_paths(project_key=request.projectKey, projectpaths=pp)
 
     if family is not None:
-        pretrained.add_to_project(model_dir, request.pretrainedModel)
         pretrained.start_download_unless_cached(request.pretrainedModel)
 
     return None

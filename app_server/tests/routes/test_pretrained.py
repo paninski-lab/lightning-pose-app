@@ -824,3 +824,150 @@ def test_matching_keypoints_in_the_download_are_fine(tmp_path):
     )
     assert pretrained.keypoint_mismatch(BASE, tmp_path) is None
     assert pretrained.keypoint_mismatch(BASE, tmp_path / "missing") is None
+
+
+# -----------------------------
+# Review of PR #254
+# -----------------------------
+
+def test_a_pretrained_model_cannot_be_renamed(client, data_dir):
+    """The Pre-trained panel finds a size by its folder name: a renamed one would show Add,
+    and Add would make a second copy."""
+    from litpose_app.pretrained_model import write_pretrained
+
+    write_pretrained(data_dir / "models" / BASE, BASE)
+    resp = client.post(
+        "/app/v0/rpc/renameModel",
+        json={"projectKey": "p", "modelRelativePath": BASE, "newModelName": "mm"},
+    )
+    assert resp.status_code == 409
+    assert (data_dir / "models" / BASE / "pretrained.yaml").is_file()
+    assert not (data_dir / "models" / "mm").exists()
+
+
+def test_an_inference_only_project_takes_no_other_models_and_no_label_data(
+    client, data_dir, tmp_path
+):
+    trained = tmp_path / "trained"
+    trained.mkdir()
+    (trained / "config.yaml").write_text("model: {}\n")
+    csv = tmp_path / "CollectedData.csv"
+    csv.write_text("scorer,a\n")
+    refused = {
+        "importModelDirectory": client.post(
+            "/app/v0/rpc/importModelDirectory",
+            json={"projectKey": "p", "serverPath": str(trained)},
+        ),
+        "importModelUpload": client.post(
+            "/app/v0/rpc/importModelUpload",
+            data={"projectKey": "p"},
+            files=[("files", ("trained/config.yaml", b"model: {}\n"))],
+        ),
+        "importLabelFile": client.post(
+            "/app/v0/rpc/importLabelFile", json={"projectKey": "p", "serverPath": str(csv)}
+        ),
+        "importLabelUpload": client.post(
+            "/app/v0/rpc/importLabelUpload",
+            data={"projectKey": "p"},
+            files={"file": ("CollectedData.csv", b"scorer,a\n")},
+        ),
+        "extractFrames": client.post(
+            "/app/v0/rpc/extractFrames",
+            json={
+                "projectKey": "p",
+                "session": {"views": [{"viewName": "unknown", "videoPath": "videos/s1.mp4"}]},
+                "method": "random",
+            },
+        ),
+        "save_mvframe": client.post(
+            "/app/v0/rpc/save_mvframe",
+            json={"projectKey": "p", "views": [], "unlabeledQueueDeletionOnly": True},
+        ),
+    }
+    for route, resp in refused.items():
+        assert resp.status_code == 400, (route, resp.status_code, resp.text)
+        assert "inference only" in resp.json()["detail"], route
+    assert not (data_dir / "models").exists() or not any((data_dir / "models").iterdir())
+    assert not list(data_dir.glob("*.csv"))
+
+
+def test_mismatched_keypoints_are_found_again_after_a_restart_and_block_inference(
+    client, lp, data_dir, published_model_in_hf_cache
+):
+    """The weights stay in the download cache, so a restart downloads nothing again: the
+    check reads LP's config.yaml there on each look, and inference skips the model."""
+    import os
+
+    from litpose_app.pretrained_model import write_pretrained
+    from litpose_app.routes.inference import _build_infer_plan
+
+    files = ["config.yaml", "model.safetensors", "backbone_config.json"]
+    lp.extra_info = {"files": files, "hf_org": "paninski-lab"}
+    repo = Path(os.environ["LPA_TEST_HF_CACHE"]) / "paninski-lab" / BASE
+    repo.mkdir(parents=True)
+    for f in files:
+        (repo / f).write_text("x")
+    (repo / "config.yaml").write_text(yaml.safe_dump({"data": {"keypoint_names": ["nose"]}}))
+
+    pretrained.reset_state()  # a restart
+    entry = _size(client, BASE)
+    assert entry["downloaded"] is True
+    assert "other keypoints" in entry["error"]
+
+    write_pretrained(data_dir / "models" / BASE, BASE)
+    plan = _build_infer_plan(
+        _project(data_dir), [BASE], [], video_relative_paths=["videos/s1.mp4"],
+        accepted_licenses={"cc-by-nc-4.0"},
+    )
+    assert plan.steps == []
+    assert len(plan.blocked) == 1 and "other keypoints" in plan.blocked[0]
+
+    # Matching names: no error, and it runs.
+    (repo / "config.yaml").write_text(
+        yaml.safe_dump({"data": {"keypoint_names": list(MIGHTY_MOUSE_KEYPOINTS)}})
+    )
+    assert _size(client, BASE)["error"] is None
+    plan = _build_infer_plan(
+        _project(data_dir), [BASE], [], video_relative_paths=["videos/s1.mp4"],
+        accepted_licenses={"cc-by-nc-4.0"},
+    )
+    assert len(plan.steps) == 1 and plan.blocked == []
+
+
+def test_create_refused_for_a_taken_model_folder_leaves_no_project(client, lp, tmp_path):
+    taken = tmp_path / "mm" / "models" / BASE
+    taken.mkdir(parents=True)
+    (taken / "config.yaml").write_text("model: {}\n")
+    resp = _create(client, tmp_path, acceptLicense=True)
+    assert resp.status_code == 409
+    assert not (tmp_path / "mm" / "project.yaml").exists()
+    projects = client.post("/app/v0/rpc/listProjects").json()["projects"]
+    assert all(p["project_key"] != "mm" for p in projects)
+    assert lp.downloads == []
+    # Once the folder is out of the way, the same create works.
+    import shutil
+
+    shutil.rmtree(taken)
+    assert _create(client, tmp_path, acceptLicense=True).status_code == 200
+
+
+def test_output_dir_is_absolute_for_a_project_with_a_relative_data_dir(data_dir, monkeypatch):
+    """Predict runs inside the model folder, so a relative --output-dir would nest there."""
+    from litpose_app.datatypes import Project, ProjectConfig, ProjectPaths
+    from litpose_app.pretrained_model import write_pretrained
+    from litpose_app.routes.inference import _build_infer_plan
+
+    write_pretrained(data_dir / "models" / BASE, BASE)
+    monkeypatch.chdir(data_dir.parent)
+    project = Project(
+        project_key="p",
+        paths=ProjectPaths(data_dir=Path(data_dir.name)),
+        config=ProjectConfig(view_names=[]),
+    )
+    (step,) = _build_infer_plan(
+        project, [BASE], [], video_relative_paths=["videos/s1.mp4"],
+        accepted_licenses={"cc-by-nc-4.0"},
+    ).steps
+    out = step.predict_args[step.predict_args.index("--output-dir") + 1]
+    assert Path(out).is_absolute()
+    assert Path(out) == (data_dir / "models" / BASE).resolve()

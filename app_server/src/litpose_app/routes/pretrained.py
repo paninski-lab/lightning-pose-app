@@ -328,6 +328,25 @@ def keypoint_mismatch(name: str, downloaded: Path) -> str | None:
     )
 
 
+def cached_keypoint_mismatch(name: str) -> str | None:
+    """``keypoint_mismatch`` for LP's ``config.yaml`` of ``name`` in the Hugging Face download
+    cache, or None when it isn't there (or ``huggingface_hub`` isn't installed).
+
+    Read from disk on each call (no torch, no network), so it holds after a server restart
+    and for weights that ``litpose predict`` downloaded by itself in a copied project."""
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        org = (_info or {}).get("hf_org") or LP_HF_ORG
+        path = try_to_load_from_cache(f"{org}/{name}", "config.yaml")
+    except Exception as e:
+        logger.debug("Could not look in the download cache for %s: %s", name, e)
+        return None
+    if not isinstance(path, str):
+        return None
+    return keypoint_mismatch(name, Path(path).parent)
+
+
 def _download(name: str) -> None:
     try:
         result = run_lp_helper("download", name)
@@ -370,13 +389,19 @@ def start_download_unless_cached(name: str) -> None:
         start_download(name)
 
 
-def add_to_project(model_base: Path, name: str) -> str:
-    """Write ``<model_dir>/<name>/pretrained.yaml``; return its folder relative to model_dir."""
+def check_folder_free(model_base: Path, name: str) -> None:
+    """A 409 when ``<model_dir>/<name>`` exists and is something other than that model."""
     model_dir = Path(model_base) / name
     if model_dir.exists() and read_pretrained(model_dir) != name:
         raise HTTPException(
             409, f"The project already has a folder named {name} in its models folder."
         )
+
+
+def add_to_project(model_base: Path, name: str) -> str:
+    """Write ``<model_dir>/<name>/pretrained.yaml``; return its folder relative to model_dir."""
+    check_folder_free(model_base, name)
+    model_dir = Path(model_base) / name
     if not model_dir.exists():
         write_pretrained(model_dir, name)
     return name
@@ -453,6 +478,10 @@ def list_pretrained_families(
     offered = _offered(info) if available else set()
     accepted = accepted_licenses(root_config)
     cached = {s.name: available and _is_cached(info, s.name) for f in families for s in f.sizes}
+    # Looked up each time: a restart forgets what the download found.
+    mismatched = {
+        name: problem for name in cached if (problem := cached_keypoint_mismatch(name))
+    }
     with _lock:
         # Downloaded since (by inference, another server): an old download error is moot,
         # but a keypoint mismatch found after the download stays.
@@ -484,7 +513,7 @@ def list_pretrained_families(
                     downloaded=cached[s.name],
                     downloading=s.name in downloading,
                     in_project=s.name in in_project,
-                    error=errors.get(s.name),
+                    error=mismatched.get(s.name) or errors.get(s.name),
                 )
                 for i, s in enumerate(f.sizes)
             ],

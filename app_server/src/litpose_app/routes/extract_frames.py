@@ -16,6 +16,7 @@ from litpose_app.config import Config
 from .. import deps, jobs
 from ..datatypes import Project
 from ..deps import ProjectInfoGetter
+from ..inference_only import reject_inference_only
 from ..session_view import session_of
 from ..tasks.extract_frames import (
     ExtractedFrameConflict,
@@ -77,6 +78,7 @@ async def extract_frames(
     """Run frame extraction for the given session, creating label files if requested."""
     async with _lock:
         project: Project = project_info_getter(request.projectKey)
+        reject_inference_only(project, "has no frames to label")
         view_problem = session_view_message(request.session, project)
         if view_problem:
             raise HTTPException(status_code=422, detail=view_problem)
