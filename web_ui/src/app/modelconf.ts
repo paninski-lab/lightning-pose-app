@@ -338,14 +338,11 @@ export interface EnsembleConfig {
 export interface ModelListResponseEntry {
   model_name: string;
   model_relative_path: string;
-  /** 'pretrained': a ready-made model published by LP (Mighty Mouse), see `pretrained_name`. */
-  model_kind: 'normal' | 'eks' | 'pretrained';
+  model_kind: 'normal' | 'eks';
   config?: ModelConfig;
   ensemble_config?: EnsembleConfig;
   cropzoom_config?: CropZoomConfig | null;
   status?: TrainStatus;
-  /** For a ready-made model: the published model it runs, e.g. `mightymouse-v14-base`. */
-  pretrained_name?: string | null;
 }
 
 export interface ModelListResponse {
@@ -360,12 +357,8 @@ export class mc_util {
   get isEks(): boolean {
     return this.m.model_kind === 'eks';
   }
-  get isPretrained(): boolean {
-    return this.m.model_kind === 'pretrained';
-  }
-  get type(): ModelType | 'EKS' | 'PRETRAINED' {
+  get type(): ModelType | 'EKS' {
     if (this.isEks) return 'EKS';
-    if (this.isPretrained) return 'PRETRAINED';
     if ((this.c!.model.losses_to_use?.length ?? 0) > 0) {
       return this.c!.model.model_type.endsWith('mhcrnn')
         ? ModelType.S_SUP_CTX
@@ -377,15 +370,13 @@ export class mc_util {
     }
   }
   get createdAt(): string | undefined {
-    if (this.isPretrained) return undefined;
     if (this.isEks) {
       return (this.m.ensemble_config as any)?.creation_datetime;
     }
     return (this.c as any)?.creation_datetime;
   }
   get status(): string {
-    // Nothing to train: ready to run, like an EKS model.
-    if (this.isEks || this.isPretrained) return 'COMPLETED';
+    if (this.isEks) return 'COMPLETED';
     return this.m.status?.status ?? '';
   }
 }

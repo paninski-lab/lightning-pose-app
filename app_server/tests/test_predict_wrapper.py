@@ -182,30 +182,3 @@ def test_a_vit_detector_starts_a_convnet_pose_model_at_32_on_gpu(tmp_path, wrapp
         wrapper_paths["wrapper"], pose, ["--accelerator", "gpu", "--detector", det]
     )
     assert "--- Running prediction with batch size 32 ---" in result.stdout.splitlines()
-
-
-def test_a_published_vit_model_starts_at_32_on_the_gpu_from_lps_config(
-    tmp_path, wrapper_paths, cache_file, published_model_in_hf_cache
-):
-    """Mighty Mouse runs by name, with no folder: its backbone comes from LP's own
-    config.yaml in the download cache, and what worked is kept under its name."""
-    published_model_in_hf_cache("mightymouse-v14-base", "vitb_dinov3")
-    result = run_wrapper(wrapper_paths["wrapper"], "mightymouse-v14-base", ["--accelerator", "gpu"])
-    assert "--- Running prediction with batch size 32 ---" in result.stdout.splitlines()
-    # The fake runs out of memory above 8: what worked is kept under the name.
-    assert json.loads(cache_file.read_text()) == {"gpu:published:mightymouse-v14-base": 8}
-
-
-def test_a_relative_model_folder_run_by_hand_is_not_a_published_name(
-    tmp_path, wrapper_paths, cache_file, published_model_in_hf_cache
-):
-    """Only the app passes bare names, for published models; a folder given relative to
-    where the wrapper runs stays a folder (no lookup on huggingface.co)."""
-    published_model_in_hf_cache("mymodel", "vitb_dinov3")  # would say ViT if asked
-    create_model_dir(tmp_path, "mymodel", "heatmap", backbone="resnet50")
-    result = subprocess.run(
-        [sys.executable, wrapper_paths["wrapper"], "--fake", "mymodel", "v.mp4", "--accelerator", "gpu"],
-        cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
-    assert "--- Running prediction with batch size 96 ---" in result.stdout.splitlines()
-    assert list(json.loads(cache_file.read_text())) == [f"gpu:{(tmp_path / 'mymodel').resolve()}"]

@@ -65,19 +65,13 @@ def main() -> None:
 
     # The model dir is the first positional litpose argument; the cache is per model.
     model_dir_path = next((arg for arg in litpose_args if not arg.startswith("-")), None)
-    # A folder given relative to where the wrapper runs (by hand) is a folder, not a
-    # published name: make it absolute for the batch-size cache. LP gets the args as given.
-    if model_dir_path and os.path.isdir(model_dir_path):
-        model_dir_path = os.path.abspath(model_dir_path)
     detector_dir = detector_arg(litpose_args)
     accelerator = args.accelerator or detect_accelerator()
 
     if args.initial_batch_size is not None:
         batch_size = args.initial_batch_size
     else:
-        batch_size = automatic_batch_size(
-            accelerator, model_dir_path or "", detector_dir, fetch_published=True
-        )
+        batch_size = automatic_batch_size(accelerator, model_dir_path or "", detector_dir)
         if accelerator != "gpu":
             print(f"--- No CUDA GPU: starting with batch size {batch_size} ---")
         elif model_dir_path and cached_batch_size(accelerator, model_dir_path) == batch_size:
