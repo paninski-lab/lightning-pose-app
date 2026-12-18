@@ -317,6 +317,7 @@ def test_listprojects_counts_pretrained_models_and_names_the_family(client, data
     (p,) = [p for p in resp.json()["projects"] if p["project_key"] == "p"]
     assert p["stats"]["model_count"] == 1
     assert p["stats"]["pretrained"] == "mightymouse"
+    assert p["stats"]["pretrained_title"] == "Mighty Mouse"
     assert p["stats"]["labeled_frames_count"] is None
 
 

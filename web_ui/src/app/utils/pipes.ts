@@ -20,11 +20,14 @@ export class PathPipe implements PipeTransform {
   standalone: true,
 })
 export class ModelTypeLabelPipe implements PipeTransform {
-  transform(modelType: ModelType | 'EKS' | null | undefined): string {
+  transform(
+    modelType: ModelType | 'EKS' | 'PRETRAINED' | null | undefined,
+  ): string {
     if (modelType === null || modelType === undefined) {
       return '';
     }
     if (modelType === 'EKS') return 'EKS Ensemble';
+    if (modelType === 'PRETRAINED') return 'Pre-trained';
     return modelTypeLabels[modelType] || modelType.toString();
   }
 }

@@ -58,6 +58,7 @@ export class RunModelInferenceDialogComponent implements OnInit, OnDestroy {
   protected modelKindLabels: Record<string, string> = {
     normal: 'Regular model',
     eks: 'EKS Ensemble',
+    pretrained: 'Pre-trained',
   };
 
   protected eksValidationError = computed(() => {

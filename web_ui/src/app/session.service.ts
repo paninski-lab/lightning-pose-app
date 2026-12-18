@@ -711,6 +711,39 @@ export class SessionService {
     });
   }
 
+  /**
+   * The pre-trained families and each size's download state. With `projectKey`: only that
+   * project's family, and which sizes it holds.
+   */
+  async listPretrainedFamilies(
+    projectKey?: string,
+  ): Promise<PretrainedFamiliesResponse> {
+    return (await this.rpc.call('listPretrainedFamilies', {
+      projectKey: projectKey ?? null,
+    })) as PretrainedFamiliesResponse;
+  }
+
+  /**
+   * Add a size of the current project's family (and download it if needed).
+   * `acceptLicense`: the user confirmed its licence just now. Returns the model's path.
+   */
+  async addPretrainedModel(
+    name: string,
+    acceptLicense: boolean,
+  ): Promise<string> {
+    const resp = (await this.rpc.call('addPretrainedModel', {
+      projectKey: this.getProjectKeyOrThrow(),
+      name,
+      acceptLicense,
+    })) as { modelRelativePath: string };
+    return resp.modelRelativePath;
+  }
+
+  /** Download a pre-trained model again (after a failed download). */
+  async downloadPretrainedModel(name: string): Promise<void> {
+    await this.rpc.call('downloadPretrainedModel', { name });
+  }
+
   /** Return all model entries for the current project. */
   async listModels(): Promise<ModelListResponse> {
     const resp = (await this.rpc.call('listModels', {
@@ -884,4 +917,42 @@ export interface ResolveInferenceResponse {
 export interface CropSizeSuggestion {
   suggested_crop_size: number | null;
   coverage: Record<string, number>;
+}
+
+/** One size of a pre-trained family in `listPretrainedFamilies`. */
+export interface PretrainedSize {
+  /** LP's fixed published name, e.g. `mightymouse-v14-base`. */
+  name: string;
+  label: string;
+  note: string;
+  size_mb: number;
+  is_default: boolean;
+  /** The installed Lightning Pose publishes it. */
+  offered: boolean;
+  downloaded: boolean;
+  downloading: boolean;
+  in_project: boolean;
+  error: string | null;
+}
+
+/** A pre-trained family (Mighty Mouse): what an inference-only project runs. */
+export interface PretrainedFamily {
+  id: string;
+  title: string;
+  summary: string;
+  license_id: string;
+  license_name: string;
+  license_url: string;
+  license_accepted: boolean;
+  keypoint_names: string[];
+  single_view: boolean;
+  sizes: PretrainedSize[];
+}
+
+export interface PretrainedFamiliesResponse {
+  /** False when Lightning Pose has no published models or could not be asked. */
+  available: boolean;
+  families: PretrainedFamily[];
+  /** Why Lightning Pose could not be asked. */
+  error: string | null;
 }

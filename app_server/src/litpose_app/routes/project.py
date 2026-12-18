@@ -26,6 +26,7 @@ from litpose_app.ignored_video_dirs import (
 )
 from litpose_app.migrations import run_migrations_for_project
 from litpose_app.paths.project_videos import iter_project_mp4s
+from litpose_app.pretrained_families import FAMILIES
 from litpose_app.project import ProjectUtil
 from litpose_app.project_deletion import paths_to_delete, reject_forbidden_project_paths
 from litpose_app.rootconfig import RootConfig
@@ -84,6 +85,8 @@ class ProjectStats(BaseModel):
     error: str | None = None
     # An inference-only project's pre-trained family.
     pretrained: str | None = None
+    # Its title (Mighty Mouse), for the project card.
+    pretrained_title: str | None = None
 
 
 class ListProjectItem(BaseModel):
@@ -259,6 +262,11 @@ def _get_label_file_stats(csv_path: Path) -> LabelFileStats | None:
         return None
 
 
+def _family_title(family_id: str | None) -> str | None:
+    family = FAMILIES.get(family_id) if family_id else None
+    return family.title if family else family_id
+
+
 def _fetch_all_stats(
     project_key: str,
     project_util: ProjectUtil,
@@ -369,6 +377,7 @@ def _fetch_all_stats(
             view_names=views,
             model_count=model_count,
             pretrained=project.config.pretrained,
+            pretrained_title=_family_title(project.config.pretrained),
         )
     except Exception as e:
         logger.exception("Error fetching stats for project %s", project_key)

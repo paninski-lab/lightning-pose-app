@@ -23,7 +23,7 @@
           </button>
         </app-dropdown-trigger>
         <app-dropdown-content>
-          <ul class="menu p-2 w-56">
+          <ul class="menu p-2 w-72">
             <li>
               <a [routerLink]="['/']" [queryParams]="{ createProject: true }">
                 <span class="material-icons">add</span>
@@ -41,6 +41,15 @@
                 Add Existing
               </a>
             </li>
+            <li>
+              <a
+                [routerLink]="['/']"
+                [queryParams]="{ createProject: 'pretrained' }"
+              >
+                <span class="material-icons">pets</span>
+                Inference only (pre-trained model)
+              </a>
+            </li>
           </ul>
         </app-dropdown-content>
       </app-dropdown>
@@ -55,7 +64,7 @@
             </button>
           </app-dropdown-trigger>
           <app-dropdown-content>
-            <ul class="menu p-2 w-56">
+            <ul class="menu p-2 w-72">
               <li>
                 <a [routerLink]="['/']" [queryParams]="{ createProject: true }">
                   <span class="material-icons">add</span>
@@ -70,6 +79,15 @@
                 >
                   <span class="material-icons">folder_open</span>
                   Add Existing
+                </a>
+              </li>
+              <li>
+                <a
+                  [routerLink]="['/']"
+                  [queryParams]="{ createProject: 'pretrained' }"
+                >
+                  <span class="material-icons">pets</span>
+                  Inference only (pre-trained model)
                 </a>
               </li>
             </ul>
@@ -142,6 +160,14 @@
               <h2 class="card-title text-2xl font-bold mb-1">
                 {{ p.project_key }}
               </h2>
+              @if (p.stats?.pretrained) {
+                <div
+                  class="badge badge-soft badge-info"
+                  data-testid="inference-only-badge"
+                >
+                  Inference only · {{ p.stats!.pretrained_title }}
+                </div>
+              }
 
               <!-- Paths -->
               @if (showDetails) {

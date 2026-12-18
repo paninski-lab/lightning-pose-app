@@ -9,6 +9,11 @@ export class ProjectInfo {
   skeleton: unknown;
   /** videos* folders left on disk but skipped by the app. */
   ignored_video_dirs: string[];
+  /**
+   * An inference-only project: the pre-trained family it runs (`mightymouse`). Null for a
+   * regular project. Such a project has no Labeler and no training, for good.
+   */
+  pretrained: string | null;
 
   constructor(projectInfo: Partial<ProjectInfo>) {
     this.data_dir = String(projectInfo.data_dir);
@@ -17,5 +22,6 @@ export class ProjectInfo {
     this.keypoint_names = projectInfo.keypoint_names ?? [];
     this.skeleton = projectInfo.skeleton ?? null;
     this.ignored_video_dirs = projectInfo.ignored_video_dirs ?? [];
+    this.pretrained = projectInfo.pretrained ?? null;
   }
 }

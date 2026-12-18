@@ -188,6 +188,10 @@ export class ProjectInfoService {
     data_dir: string;
     model_dir?: string | null;
     projectInfo: ProjectInfo | Partial<ProjectInfo>;
+    /** An inference-only project: the published model to add first. */
+    pretrainedModel?: string;
+    /** The user confirmed the pre-trained family's licence just now. */
+    acceptLicense?: boolean;
   }): Promise<void> {
     const body: any = {
       projectKey: payload.projectKey,
@@ -196,6 +200,10 @@ export class ProjectInfoService {
     };
     if (payload.model_dir) {
       body.model_dir = payload.model_dir;
+    }
+    if (payload.pretrainedModel) {
+      body.pretrainedModel = payload.pretrainedModel;
+      body.acceptLicense = payload.acceptLicense ?? false;
     }
     await this.rpc.call('CreateNewProject', body);
     await this.fetchProjects();
@@ -302,6 +310,10 @@ export interface ProjectStats {
   view_names: string[];
   model_count: number;
   error?: string;
+  /** An inference-only project's pre-trained family. */
+  pretrained?: string | null;
+  /** Its title, e.g. Mighty Mouse. */
+  pretrained_title?: string | null;
 }
 
 /** One entry in the project list, including paths and optional stats. */

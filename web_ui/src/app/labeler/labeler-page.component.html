@@ -8,7 +8,29 @@
   }
 </style>
 
-@if (!isIniting()) {
+@if (inferenceOnly()) {
+  <div class="flex grow items-center justify-center p-8">
+    <div class="card bg-base-200 max-w-md" role="status">
+      <div class="card-body items-center text-center">
+        <h1 class="card-title">This project is inference only</h1>
+        <p class="text-sm opacity-70">
+          It runs a pre-trained model, so there is nothing to label.
+        </p>
+        <div class="card-actions">
+          <a
+            class="btn btn-soft btn-primary"
+            [routerLink]="[
+              '/project',
+              projectInfoService.projectContext()?.key,
+              'models',
+            ]"
+            >Go to Models</a
+          >
+        </div>
+      </div>
+    </div>
+  </div>
+} @else if (!isIniting()) {
   <as-split unit="pixel" direction="horizontal" (dragEnd)="limitLeftPane()">
     <as-split-area #leftPane [size]="leftPaneSize()" [maxSize]="leftPaneMax()">
       <!-- Left pane -->

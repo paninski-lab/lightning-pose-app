@@ -38,6 +38,13 @@
             </div>
           </app-dropdown-content>
         </app-dropdown>
+        @if (inferenceOnly()) {
+          <span
+            class="badge badge-soft badge-info badge-sm"
+            data-testid="inference-only-badge"
+            >Inference only</span
+          >
+        }
       } @else {
         <a href="/"
           ><span class="text-lg font-semibold pl-2">Lightning Pose</span></a
@@ -158,6 +165,7 @@
       class="modal-box w-5/6 max-w-3xl h-2/3 max-h-150"
       data-testid="project-settings"
       [setupMode]="settingsSetupMode()"
+      [pretrainedMode]="settingsPretrainedMode()"
       [projectKey]="settingsProjectKey()"
       (doneCreation)="handleSettingsDialogDoneCreation($event)"
       (closeButtonClick)="closeSettingsDialog()"
@@ -165,7 +173,12 @@
 
     <!-- Makes the dialog close when clicked from outside. -->
     <div class="modal-backdrop">
-      <button data-testid="settings-dialog-backdrop-close" (click)="closeSettingsDialog()">close</button>
+      <button
+        data-testid="settings-dialog-backdrop-close"
+        (click)="closeSettingsDialog()"
+      >
+        close
+      </button>
     </div>
   }
 </dialog>
