@@ -77,6 +77,8 @@ import { ToastService } from '../../toast.service';
 })
 export class ViewerCenterPanelComponent implements OnChanges {
   sessionKey = input<string | null>(null);
+  /** False in an inference-only project: no "Add current frame". */
+  canExtractFrames = input(true);
   extractFrame = output<void>();
 
   _loadedSessionKey = signal<string | null>(null);

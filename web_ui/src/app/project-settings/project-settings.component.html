@@ -226,10 +226,12 @@
                 Set by the pre-trained model. Its predictions use these names.
               </p>
             }
-            <p class="m-0!">
-              Enter the names of the keypoints to label. This is also the
-              labeling order of the keypoints.
-            </p>
+            @if (!inferenceOnly()) {
+              <p class="m-0!">
+                Enter the names of the keypoints to label. This is also the
+                labeling order of the keypoints.
+              </p>
+            }
             <textarea
               data-testid="create-project-keypoints"
               class="textarea w-full"
@@ -237,13 +239,15 @@
               formControlName="keypointNames"
               spellcheck="false"
             ></textarea>
-            <p>
-              Parsed:
-              {{
-                parseTextAsList(keypointsForm.controls["keypointNames"].value)
-                  | json
-              }}
-            </p>
+            @if (!inferenceOnly()) {
+              <p>
+                Parsed:
+                {{
+                  parseTextAsList(keypointsForm.controls["keypointNames"].value)
+                    | json
+                }}
+              </p>
+            }
             @if (keypointCaseMessage()) {
               <p
                 class="text-warning text-sm"
@@ -279,34 +283,36 @@
                 Single view. A pre-trained model reads one camera at a time.
               </p>
             }
-            <p class="m-0!">
-              Enter the names of the camera views, or
-              <em>leave blank if this is a single view project.</em>
-            </p>
-            <p class="m-0!">
-              Used to group multiview files. A video is named
-              <code>&lt;session&gt;_&lt;view&gt;.mp4</code>: the view is the
-              part after the last <code>_</code>. Label CSV files and
-              labeled-data folders are grouped the same way.
-            </p>
-            <p class="m-0!">
-              For example, <code>video_01_front.mp4</code> is session
-              <code>video_01</code>, view <code>front</code>. View names can't
-              contain <code>_</code>; use <code>-</code> instead.
-            </p>
-            <textarea
-              class="textarea w-full"
-              [rows]="viewsInitialRows()"
-              [placeholder]="cameraViewPlaceholder"
-              formControlName="views"
-              spellcheck="false"
-            ></textarea>
-            <p>
-              Parsed:
-              {{
-                parseTextAsList(multiviewForm.controls["views"].value) | json
-              }}
-            </p>
+            @if (!inferenceOnly()) {
+              <p class="m-0!">
+                Enter the names of the camera views, or
+                <em>leave blank if this is a single view project.</em>
+              </p>
+              <p class="m-0!">
+                Used to group multiview files. A video is named
+                <code>&lt;session&gt;_&lt;view&gt;.mp4</code>: the view is the
+                part after the last <code>_</code>. Label CSV files and
+                labeled-data folders are grouped the same way.
+              </p>
+              <p class="m-0!">
+                For example, <code>video_01_front.mp4</code> is session
+                <code>video_01</code>, view <code>front</code>. View names can't
+                contain <code>_</code>; use <code>-</code> instead.
+              </p>
+              <textarea
+                class="textarea w-full"
+                [rows]="viewsInitialRows()"
+                [placeholder]="cameraViewPlaceholder"
+                formControlName="views"
+                spellcheck="false"
+              ></textarea>
+              <p>
+                Parsed:
+                {{
+                  parseTextAsList(multiviewForm.controls["views"].value) | json
+                }}
+              </p>
+            }
             @if (multiviewForm.controls["views"].hasError("singleView")) {
               <p class="text-error text-xs">
                 A multiview project needs at least two camera views. Leave this

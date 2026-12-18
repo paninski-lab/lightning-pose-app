@@ -281,7 +281,8 @@ describe('ProjectSettingsComponent inference-only project', () => {
     expect(q(fixture, '[data-testid="keypoints-locked"]')).not.toBeNull();
 
     showTab(fixture, 'Multiview');
-    expect((q(fixture, 'textarea') as HTMLTextAreaElement).disabled).toBeTrue();
+    // Single view: nothing to enter.
+    expect(q(fixture, 'textarea')).toBeNull();
     expect(q(fixture, '[data-testid="views-locked"]')).not.toBeNull();
   });
 

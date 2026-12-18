@@ -15,29 +15,30 @@
 <div
   class="not-prose grid grid-cols-1 gap-x-12 gap-y-12 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-4 xl:grid-cols-4"
 >
-  @if (inferenceOnly()) {
-    <button
-      type="button"
-      class="card card-compact hover:bg-base-200 transition-all duration-200 hover:-translate-y-1 text-left cursor-pointer"
-      aria-label="Import videos"
-      (click)="sessionImportOpen.set(true)"
-    >
-      <figure class="px-4 pt-4">
-        <div
-          class="frosted-soft border-base-content/5 bg-base-300 rounded-lg border w-full aspect-video flex items-center justify-center"
-        >
-          <span class="material-icons text-6xl! opacity-60" aria-hidden="true"
-            >video_library</span
+  @for (card of cards(); track card.title; let i = $index) {
+    <!-- Inference only: Import videos second, where the Labeler was. -->
+    @if (i === 1 && inferenceOnly()) {
+      <button
+        type="button"
+        class="card card-compact hover:bg-base-200 transition-all duration-200 hover:-translate-y-1 text-left cursor-pointer"
+        aria-label="Import videos"
+        (click)="sessionImportOpen.set(true)"
+      >
+        <figure class="px-4 pt-4">
+          <div
+            class="frosted-soft border-base-content/5 bg-base-300 rounded-lg border w-full aspect-square flex items-center justify-center"
           >
+            <span class="material-icons text-6xl! opacity-60" aria-hidden="true"
+              >video_library</span
+            >
+          </div>
+        </figure>
+        <div class="card-body">
+          <h2 class="card-title">Import videos</h2>
+          <p class="text-xs opacity-60">Add the videos to run the model on</p>
         </div>
-      </figure>
-      <div class="card-body">
-        <h2 class="card-title">Import videos</h2>
-        <p class="text-xs opacity-60">Add the videos to run the model on</p>
-      </div>
-    </button>
-  }
-  @for (card of cards(); track card.title) {
+      </button>
+    }
     <a
       class="card card-compact hover:bg-base-200 transition-all duration-200 hover:-translate-y-1"
       [routerLink]="card.link"

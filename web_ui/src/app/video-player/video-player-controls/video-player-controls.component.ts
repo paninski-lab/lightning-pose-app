@@ -3,6 +3,7 @@ import {
   Component,
   computed,
   inject,
+  input,
   output,
   signal,
   viewChild,
@@ -64,6 +65,8 @@ export class VideoPlayerControlsComponent {
 
   protected readonly playbackRateOptions = PLAYBACK_RATE_OPTIONS;
   extractFrame = output<void>();
+  /** False in an inference-only project: the `a` shortcut and its help line are left out. */
+  canExtractFrames = input(true);
   private rangeInput = viewChild<ElementRef<HTMLInputElement>>('rangeInput');
   private frameDraft = signal<string | null>(null);
   private timeDraft = signal<string | null>(null);
@@ -268,7 +271,7 @@ export class VideoPlayerControlsComponent {
         this.videoPlayerState.nudgePlaybackRate(action.direction);
         break;
       case 'extractFrame':
-        this.extractFrame.emit();
+        if (this.canExtractFrames()) this.extractFrame.emit();
         break;
     }
   }

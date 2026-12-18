@@ -110,6 +110,10 @@ export class ViewerPageComponent implements OnInit {
         .length === 0,
   );
   projectInfoService = inject(ProjectInfoService);
+  /** An inference-only project: no frames to extract for labeling. */
+  protected inferenceOnly = computed(
+    () => !!this.projectInfoService.projectContext()?.projectInfo?.pretrained,
+  );
   sessionService = inject(SessionService);
   loadingService = inject(LoadingService);
 
@@ -356,6 +360,7 @@ export class ViewerPageComponent implements OnInit {
   }
   protected onExtractFrameShortcut() {
     if (
+      this.inferenceOnly() ||
       this.isExtractFramesInteractionDisabled() ||
       !this.extractFramesLabelFileKey()
     ) {

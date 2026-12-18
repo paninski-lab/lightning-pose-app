@@ -74,6 +74,7 @@
 
   <app-video-player-controls
     #playbackBar
+    [canExtractFrames]="canExtractFrames()"
     (extractFrame)="extractFrame.emit()"
   ></app-video-player-controls>
 </div>
