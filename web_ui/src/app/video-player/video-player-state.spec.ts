@@ -327,6 +327,61 @@ describe('VideoPlayerState', () => {
       expect(el.currentTime * 30).toBeCloseTo(63.5, 6);
     });
 
+    it('pausing stays on the presented frame when currentTime is behind it', () => {
+      const { el, player } = mockVideoPlayer({ videoFrames: true });
+      state.registerVideoPlayer(player);
+      state.isPlaying.next(true);
+      TestBed.tick();
+
+      // Counter, overlay and picture show frame 63; the media clock reads 61.6.
+      el.presentFrame(63 / 30);
+      el.currentTime = 61.6 / 30;
+      state.isPlaying.next(false);
+      TestBed.tick();
+      el.fireSeeked();
+      TestBed.tick();
+
+      expect(state.currentFrameSignal()).toBe(63);
+      expect(el.currentTime * 30).toBeCloseTo(63.5, 6);
+    });
+
+    it('the pause button stops the videos at once, on the frame shown', () => {
+      const { el, player } = mockVideoPlayer({ videoFrames: true });
+      const pause = spyOn(el, 'pause');
+      state.registerVideoPlayer(player);
+      state.toggleIsPlaying();
+      TestBed.tick();
+      el.presentFrame(63 / 30);
+      el.currentTime = 63.4 / 30;
+
+      state.toggleIsPlaying();
+      // Before the isPlaying effect runs: paused, and no later frame counts.
+      expect(pause).toHaveBeenCalled();
+      el.presentFrame(64 / 30);
+      expect(state.currentFrameSignal()).toBe(63);
+
+      TestBed.tick();
+      el.fireSeeked();
+      TestBed.tick();
+      expect(state.currentFrameSignal()).toBe(63);
+    });
+
+    it('pausing before any frame is presented settles on currentTime', () => {
+      // A hidden tab can play without presenting frames.
+      const { el, player } = mockVideoPlayer({ videoFrames: true });
+      state.registerVideoPlayer(player);
+      state.isPlaying.next(true);
+      TestBed.tick();
+      el.currentTime = 2.1171;
+      state.isPlaying.next(false);
+      TestBed.tick();
+      el.fireSeeked();
+      TestBed.tick();
+
+      expect(state.currentFrameSignal()).toBe(63);
+      expect(el.currentTime * 30).toBeCloseTo(63.5, 6);
+    });
+
     it('polls currentTime each animation frame when requestVideoFrameCallback is missing', async () => {
       const { el, player } = mockVideoPlayer();
       state.registerVideoPlayer(player);
