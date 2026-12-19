@@ -6,9 +6,11 @@ This file is the full record. A GitHub Release's description is the shorter summ
 
 ## 📝 Release Notes
 
-### [2.5.0.2.dev0]
+### [2.5.0.2] — 2026-12-18
 
-* **Project home: an Import videos card in every project, with a picture that matches the other cards.** The project home now has an **Import videos** card in regular projects too, between Labeler and Models. It opens the same Import session dialog as the File Manager and the Viewer (local files or server files), so videos are added the same way (checked by hand: a server file imported from the card into a regular project landed in its `videos/` folder). In an inference-only project the card was a dark grey box with a small icon, larger than the other cards and lower than them; in both kinds of project it now shows a folder with a play symbol, drawn in the same style as the other cards (light grey square, blue circle, white shapes), at the same size, with the titles in one row. A regular project's five cards fit one row on a wide screen.
+Built for Lightning Pose 2.5.0, like 2.5.0.1.
+
+* **Project home: an Import videos card in every project, with a picture that matches the other cards.** (#256) The project home now has an **Import videos** card in regular projects too, between Labeler and Models. It opens the same Import session dialog as the File Manager and the Viewer (local files or server files), so videos are added the same way (checked by hand: a server file imported from the card into a regular project landed in its `videos/` folder). In an inference-only project the card was a dark grey box with a small icon, larger than the other cards and lower than them; in both kinds of project it now shows a folder with a play symbol, drawn in the same style as the other cards (light grey square, blue circle, white shapes), at the same size, with the titles in one row. A regular project's five cards fit one row on a wide screen.
   Tests: `project-home-page.component.spec.ts` "a regular project has the Labeler and Import videos, which opens the video import", "an inference-only project has Import videos in place of the Labeler" (card order, and the import dialog opens), "in a regular project, Import videos has its own picture, the same size as the other cards" and the same for an inference-only project.
 
 ### [2.5.0.1] — 2026-12-18
