@@ -36,7 +36,7 @@ Bug reports with a clear repro can also go in [GitHub Issues](https://github.com
 
 See [CHANGELOG.md](CHANGELOG.md).
 
-- **Latest release (PyPI):** **[2.5.0.0](CHANGELOG.md#2500--2026-12-04)** — install with `pip install lightning-pose-app`.
+- **Latest release (PyPI):** **[2.5.0.1](CHANGELOG.md#2501--2026-12-18)** — install with `pip install lightning-pose-app`.
 - **Development on [`main`](https://github.com/paninski-lab/lightning-pose-app):** **[2.5.0.1.dev0](CHANGELOG.md#2501dev0)** — rolling changes; clone the repo and install editable (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Contributing
