@@ -971,3 +971,72 @@ def test_output_dir_is_absolute_for_a_project_with_a_relative_data_dir(data_dir,
     out = step.predict_args[step.predict_args.index("--output-dir") + 1]
     assert Path(out).is_absolute()
     assert Path(out) == (data_dir / "models" / BASE).resolve()
+
+
+# -----------------------------
+# Jobs screen (#250)
+# -----------------------------
+
+@pytest.fixture
+def jobs_isolated(tmp_path, monkeypatch):
+    from litpose_app import jobs
+    from litpose_app.routes import jobs as jobs_route
+    from litpose_app.utils import gpu_lock
+
+    jobs.reset()
+    jobs_route.reset_cache()
+    monkeypatch.setattr(gpu_lock, "GPU_LOCK_PATH", str(tmp_path / "gpu.lock"))
+    monkeypatch.setattr(gpu_lock, "GPU_TASK_PATH", str(tmp_path / "gpu_task.json"))
+    yield
+    jobs.reset()
+    jobs_route.reset_cache()
+
+
+def _jobs(client) -> dict:
+    resp = client.post("/app/v0/rpc/listJobs", json={})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def test_the_weights_download_is_a_job_on_the_jobs_screen(client, lp, data_dir, jobs_isolated):
+    import threading
+
+    release = threading.Event()
+    real = lp.__call__
+
+    def slow(*args, timeout=None):
+        if args[0] == "download":
+            assert release.wait(5)
+        return real(*args, timeout=timeout)
+
+    pretrained.run_lp_helper = slow  # restored by the lp fixture's monkeypatch
+    resp = client.post(
+        "/app/v0/rpc/addPretrainedModel",
+        json={"projectKey": "p", "name": SMALL, "acceptLicense": True},
+    )
+    assert resp.status_code == 200
+
+    (job,) = [j for j in _jobs(client)["jobs"] if j["kind"] == "download"]
+    assert job["model"] == SMALL
+    assert job["projectKey"] == "p"
+    assert job["state"] == "RUNNING"
+    assert job["gpu"] is False
+    assert job["canStop"] is False
+    assert "Mighty Mouse (Small)" in job["inputs"]
+
+    release.set()
+    _wait_download(client, SMALL)
+    listed = _jobs(client)
+    assert not [j for j in listed["jobs"] if j["kind"] == "download"]
+    (done,) = [j for j in listed["finished"] if j["kind"] == "download"]
+    assert done["state"] == "COMPLETED" and done["error"] is None
+
+
+def test_a_failed_download_is_a_failed_job_that_says_why(client, lp, jobs_isolated):
+    lp.fail_download = "Could not reach huggingface.co"
+    client.post("/app/v0/rpc/downloadPretrainedModel", json={"name": BASE, "acceptLicense": True})
+    _wait_download(client, BASE)
+    (done,) = [j for j in _jobs(client)["finished"] if j["kind"] == "download"]
+    assert done["state"] == "FAILED"
+    assert "Could not download Mighty Mouse (Base)" in done["error"]
+    assert done["projectKey"] is None

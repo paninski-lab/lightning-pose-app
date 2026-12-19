@@ -802,7 +802,7 @@ def create_new_project(
     project_util.update_project_paths(project_key=request.projectKey, projectpaths=pp)
 
     if family is not None:
-        pretrained.start_download_unless_cached(request.pretrainedModel)
+        pretrained.start_download_unless_cached(request.pretrainedModel, request.projectKey)
 
     return None
 

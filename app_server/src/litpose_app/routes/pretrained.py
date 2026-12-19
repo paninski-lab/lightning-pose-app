@@ -29,7 +29,7 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from litpose_app import deps
+from litpose_app import deps, jobs
 from litpose_app.datatypes import Project
 from litpose_app.deps import ProjectInfoGetter
 from litpose_app.pretrained_families import (
@@ -347,19 +347,26 @@ def cached_keypoint_mismatch(name: str) -> str | None:
     return keypoint_mismatch(name, Path(path).parent)
 
 
-def _download(name: str) -> None:
+def _title(name: str) -> str:
+    """``Mighty Mouse (Small)`` for a published name the registry knows."""
+    size = size_of(name)
+    family = family_of(name)
+    return f"{family.title} ({size.label})" if size and family else name
+
+
+def _download(name: str, job_id: str) -> None:
+    error: str | None = None
     try:
         result = run_lp_helper("download", name)
     except Exception as e:
         logger.warning("Download of %s failed: %s", name, e)
-        size = size_of(name)
-        title = f"{family_of(name).title} ({size.label})" if size else name
+        error = (
+            f"Could not download {_title(name)} from huggingface.co: "
+            f"{_last_line(str(e)) or 'unknown error'}. Check the internet connection, "
+            "or download it on another computer, or set HF_HOME to a folder with room."
+        )
         with _lock:
-            _errors[name] = (
-                f"Could not download {title} from huggingface.co: "
-                f"{_last_line(str(e)) or 'unknown error'}. Check the internet connection, "
-                "or download it on another computer, or set HF_HOME to a folder with room."
-            )
+            _errors[name] = error
     else:
         problem = keypoint_mismatch(name, Path(result.get("path") or ""))
         with _lock:
@@ -371,22 +378,38 @@ def _download(name: str) -> None:
     finally:
         with _lock:
             _downloading.discard(name)
+        # The weights are on disk either way when it didn't fail; a keypoint mismatch is
+        # shown on the Models page and stops inference, not the download.
+        if error:
+            jobs.finish(job_id, jobs.JobState.FAILED, error)
+        else:
+            jobs.finish(job_id)
 
 
-def start_download(name: str) -> None:
-    """Download ``name`` with LP in the background, unless it is downloading already."""
+def start_download(name: str, project_key: str | None = None) -> None:
+    """Download ``name`` with LP in the background, unless it is downloading already.
+
+    Listed on the Jobs screen while it runs (``project_key``: the project it was added
+    to, when there is one). It can't be stopped there."""
     with _lock:
         if name in _downloading:
             return
         _downloading.add(name)
         _errors.pop(name, None)
         _mismatched.discard(name)
-    threading.Thread(target=_download, args=(name,), daemon=True).start()
+    job_id = jobs.register(
+        jobs.new_id(jobs.JobKind.DOWNLOAD),
+        jobs.JobKind.DOWNLOAD,
+        project_key=project_key,
+        model=name,
+        inputs=f"{_title(name)} from huggingface.co",
+    )
+    threading.Thread(target=_download, args=(name, job_id), daemon=True).start()
 
 
-def start_download_unless_cached(name: str) -> None:
+def start_download_unless_cached(name: str, project_key: str | None = None) -> None:
     if not _is_cached(_lp_info(), name):
-        start_download(name)
+        start_download(name, project_key)
 
 
 def check_folder_free(model_base: Path, name: str) -> None:
@@ -571,5 +594,5 @@ def add_pretrained_model(
     if project.paths.model_dir is None:
         raise HTTPException(400, "Project model_dir is not configured.")
     relative = add_to_project(Path(project.paths.model_dir), request.name)
-    start_download_unless_cached(request.name)
+    start_download_unless_cached(request.name, request.projectKey)
     return {"modelRelativePath": relative}
