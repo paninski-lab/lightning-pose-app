@@ -10,50 +10,64 @@
 <as-split unit="pixel" direction="horizontal">
   <as-split-area size="620">
     <div class="min-w-lg mt-4">
+      @if (inferenceOnly() && projectKey(); as key) {
+        <div class="mt-4">
+          <app-pretrained-models-panel
+            [projectKey]="key"
+            (added)="handlePretrainedAdded($event)"
+          />
+        </div>
+      }
       <div class="flex gap-2 items-center m-4">
-        <app-dropdown #createDropdown>
-          <app-dropdown-trigger>
-            <button appDropdownTrigger class="btn btn-soft btn-primary" tabindex="0">
-              New model
-            </button>
-          </app-dropdown-trigger>
-          <app-dropdown-content>
-            <ul class="list bg-base-100 rounded-box w-72" tabindex="0">
-              <li
-                class="list-row cursor-pointer hover:bg-base-200 rounded-box"
-                (click)="
-                  isCreateModelDialogOpen.set(true); createDropdown.close()
-                "
+        @if (!inferenceOnly()) {
+          <app-dropdown #createDropdown>
+            <app-dropdown-trigger>
+              <button
+                appDropdownTrigger
+                class="btn btn-soft btn-primary"
+                tabindex="0"
               >
-                <div class="flex items-center justify-center text-primary">
-                  <span class="material-icons">model_training</span>
-                </div>
-                <div>
-                  <div>Regular model</div>
-                  <div class="text-xs opacity-60">
-                    Train a new pose estimation model
+                New model
+              </button>
+            </app-dropdown-trigger>
+            <app-dropdown-content>
+              <ul class="list bg-base-100 rounded-box w-72" tabindex="0">
+                <li
+                  class="list-row cursor-pointer hover:bg-base-200 rounded-box"
+                  (click)="
+                    isCreateModelDialogOpen.set(true); createDropdown.close()
+                  "
+                >
+                  <div class="flex items-center justify-center text-primary">
+                    <span class="material-icons">model_training</span>
                   </div>
-                </div>
-              </li>
-              <li
-                class="list-row cursor-pointer hover:bg-base-200 rounded-box"
-                (click)="
-                  isCreateEksModelDialogOpen.set(true); createDropdown.close()
-                "
-              >
-                <div class="flex items-center justify-center text-primary">
-                  <span class="material-icons">hub</span>
-                </div>
-                <div>
-                  <div>EKS ensemble model</div>
-                  <div class="text-xs opacity-60">
-                    EKS ensemble from models below
+                  <div>
+                    <div>Regular model</div>
+                    <div class="text-xs opacity-60">
+                      Train a new pose estimation model
+                    </div>
                   </div>
-                </div>
-              </li>
-            </ul>
-          </app-dropdown-content>
-        </app-dropdown>
+                </li>
+                <li
+                  class="list-row cursor-pointer hover:bg-base-200 rounded-box"
+                  (click)="
+                    isCreateEksModelDialogOpen.set(true); createDropdown.close()
+                  "
+                >
+                  <div class="flex items-center justify-center text-primary">
+                    <span class="material-icons">hub</span>
+                  </div>
+                  <div>
+                    <div>EKS ensemble model</div>
+                    <div class="text-xs opacity-60">
+                      EKS ensemble from models below
+                    </div>
+                  </div>
+                </li>
+              </ul>
+            </app-dropdown-content>
+          </app-dropdown>
+        }
         <button
           class="btn btn-soft btn-primary"
           (click)="openRunModelInferenceDialog()"

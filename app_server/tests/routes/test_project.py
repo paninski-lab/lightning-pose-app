@@ -38,6 +38,7 @@ def test_get_project_info(register_project, client: TestClient):
         "views": ["camA", "camB"],
         "keypoint_names": ["nose", "ear_left"],
         "skeleton": None,
+        "pretrained": None,
     }
 
 

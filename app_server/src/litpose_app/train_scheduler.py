@@ -18,6 +18,7 @@ import psutil
 from . import cropzoom, deps
 from .routes.models import TrainStatus
 from .utils.gpu_lock import clear_gpu_task, gpu_lock_nonblocking, read_gpu_task
+from .utils.litpose_cli import litpose_executable
 from .utils.process_tree import stop_process_tree
 
 logger = logging.getLogger(__name__)
@@ -121,7 +122,7 @@ def _launch_training(model_dir: Path, model_base: Path) -> subprocess.Popen:
 
     _write_status(status_path, TrainStatus(status="STARTING"))
 
-    cmd = ["litpose", "train", str(config_path), "--output_dir", str(model_dir)]
+    cmd = [litpose_executable(), "train", str(config_path), "--output_dir", str(model_dir)]
     running = "STARTED"
     if (cz := cropzoom.read_cropzoom(model_dir)) is not None:
         det_dir = model_base / cz.detector

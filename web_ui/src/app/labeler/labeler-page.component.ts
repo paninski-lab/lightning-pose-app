@@ -83,6 +83,10 @@ export class LabelerPageComponent implements OnInit, OnChanges {
   protected leftPaneSize = signal(280);
 
   protected isIniting = signal(true);
+  /** An inference-only project has no Labeler: the page says so instead (an old link). */
+  protected inferenceOnly = computed(
+    () => !!this.projectInfoService.projectContext()?.projectInfo?.pretrained,
+  );
   protected projectInfoService = inject(ProjectInfoService);
   protected sessionService = inject(SessionService);
   private labelFileFetcher = inject(LabelFileFetcherService);
@@ -334,6 +338,7 @@ export class LabelerPageComponent implements OnInit, OnChanges {
   }
 
   async ngOnInit() {
+    if (this.inferenceOnly()) return;
     await this.sessionService.loadLabelFiles();
 
     this.isIniting.set(false);

@@ -161,6 +161,20 @@ describe('VideoPlayerControlsComponent', () => {
     expect(emitted).toBe(1);
   });
 
+  it('has no a shortcut or its help line when frames cannot be extracted (inference only)', () => {
+    fixture.componentRef.setInput('canExtractFrames', false);
+    fixture.detectChanges();
+    let emitted = 0;
+    fixture.componentInstance.extractFrame.subscribe(() => {
+      emitted += 1;
+    });
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }),
+    );
+    expect(emitted).toBe(0);
+    expect(fixture.nativeElement.textContent).not.toContain('Add current frame');
+  });
+
   it('floors a typed frame and clamps to the last frame', () => {
     commitField(frameInput(), '128.9');
     expect(state.currentFrameSignal()).toBe(128);

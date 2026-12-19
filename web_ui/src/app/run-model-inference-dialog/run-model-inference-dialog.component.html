@@ -147,9 +147,16 @@
         }
       </div>
     } @else if (inferState().status === "done") {
-      <div class="mb-2 flex items-center gap-2">
-        <span class="badge badge-success">Inference completed</span>
-      </div>
+      <!-- A task ends COMPLETED even when steps failed; it then names them in error. -->
+      @if (inferState().error; as error) {
+        <div class="mb-2 text-warning text-sm" role="alert">
+          Inference finished with errors: {{ error }}. See the output below.
+        </div>
+      } @else {
+        <div class="mb-2 flex items-center gap-2">
+          <span class="badge badge-success">Inference completed</span>
+        </div>
+      }
     } @else if (inferState().status === "cancelled") {
       <div class="mb-2 flex items-center gap-2">
         <span class="badge badge-warning">Inference cancelled</span>

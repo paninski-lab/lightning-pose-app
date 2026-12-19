@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { RunModelInferenceDialogComponent } from './run-model-inference-dialog.component';
 import { SessionService } from '../session.service';
 import { ProjectInfoService } from '../project-info.service';
-import { NEVER, Observable } from 'rxjs';
+import { NEVER, Observable, of } from 'rxjs';
 import { signal } from '@angular/core';
 import { provideRouter } from '@angular/router';
 import { ActiveTaskService } from '../active-task.service';
@@ -78,6 +78,26 @@ describe('RunModelInferenceDialogComponent', () => {
       [],
       null,
     );
+  });
+
+  it('says which steps failed when the task finished with errors', async () => {
+    const { fixture, run } = await setup(
+      8,
+      of({
+        type: 'status',
+        taskId: 't1',
+        status: 'COMPLETED',
+        completed: 1,
+        total: 1,
+        error: '1 steps failed: litpose predict failed for m1 on s1',
+      }),
+    );
+    run.click();
+    await fixture.whenStable();
+    const el: HTMLElement = fixture.nativeElement;
+    const alert = el.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('litpose predict failed for m1 on s1');
+    expect(el.textContent).not.toContain('Inference completed');
   });
 
   it('runs with a changed Frames at a time', async () => {

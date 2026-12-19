@@ -22,6 +22,11 @@ import {
 })
 export class ProjectSkeletonComponent {
   keypointNames = input.required<string[]>();
+  /** An inference-only project has no Labeler: bones show in the Viewer only. */
+  inferenceOnly = input(false);
+  protected shownIn = computed(() =>
+    this.inferenceOnly() ? 'the Viewer' : 'the Labeler and the Viewer',
+  );
   skeleton = model<unknown>([]);
 
   /** Keep a selection the user already made when the name list is refreshed. */

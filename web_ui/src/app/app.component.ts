@@ -67,6 +67,8 @@ export class AppComponent implements OnInit {
 
   settingsDialogOpen = signal(false);
   protected settingsSetupMode = signal(false);
+  /** Create project: an inference-only project of a pre-trained model. */
+  protected settingsPretrainedMode = signal(false);
   protected settingsProjectKey = signal<string | null>(null);
 
   projectKey = computed(
@@ -75,6 +77,10 @@ export class AppComponent implements OnInit {
   projectDataDir = computed(
     () =>
       this.projectInfoService.projectContext()?.projectInfo?.data_dir ?? null,
+  );
+  /** An inference-only project: no Labeler. */
+  protected inferenceOnly = computed(
+    () => !!this.projectInfoService.projectContext()?.projectInfo?.pretrained,
   );
   projectModelDir = computed(
     () =>
@@ -92,12 +98,15 @@ export class AppComponent implements OnInit {
     if (!key) {
       return [] as { link: unknown[]; text: string }[];
     }
-    return [
+    const links = [
       { link: ['/project', key, 'labeler'] as unknown[], text: 'Labeler' },
       { link: ['/project', key, 'models'] as unknown[], text: 'Models' },
       { link: ['/project', key, 'viewer'] as unknown[], text: 'Viewer' },
       { link: ['/project', key, 'files'] as unknown[], text: 'File Manager' },
     ];
+    return this.inferenceOnly()
+      ? links.filter((l) => l.text !== 'Labeler')
+      : links;
   });
 
   private _isCompatibleBrowser: boolean | null = null;
@@ -161,10 +170,14 @@ export class AppComponent implements OnInit {
 
         if (settingsOpenParam === 'true' && currentProjectKey) {
           this.settingsSetupMode.set(false);
+          this.settingsPretrainedMode.set(false);
           this.settingsProjectKey.set(currentProjectKey);
           this.settingsDialogOpen.set(true);
         } else if (createProjectKeyParam) {
           this.settingsSetupMode.set(true);
+          this.settingsPretrainedMode.set(
+            createProjectKeyParam === 'pretrained',
+          );
           this.settingsDialogOpen.set(true);
         } else {
           this.settingsDialogOpen.set(false);

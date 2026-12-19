@@ -66,3 +66,12 @@ def test_read_file_keeps_no_cache_for_data_files(client: TestClient, tmp_path: P
     resp = client.get(_url(csv))
     assert resp.status_code == 200
     assert resp.headers["cache-control"] == "no-cache"
+
+
+def test_read_file_serves_the_start_of_a_csv_for_a_range_request(client: TestClient, tmp_path: Path):
+    """The Viewer reads a predictions file's keypoint names from its first bytes only."""
+    csv = tmp_path / "preds.csv"
+    csv.write_text("scorer,a\nbodyparts,nose\ncoords,x\n" + "0,1\n" * 10000)
+    resp = client.get(_url(csv), headers={"Range": "bytes=0-31"})
+    assert resp.status_code == 206
+    assert resp.text == "scorer,a\nbodyparts,nose\ncoords,x"

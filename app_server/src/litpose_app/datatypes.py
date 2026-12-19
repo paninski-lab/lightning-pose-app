@@ -5,11 +5,17 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ProjectConfig(BaseModel):
-    """Class to the project config"""
+    """A project's ``project.yaml``.
+
+    Keys this version doesn't know are kept (``extra="allow"``), so saving Settings in this
+    app never drops what a newer app wrote there.
+    """
+
+    model_config = ConfigDict(extra="allow")
 
     view_names: list[str] = []
     keypoint_names: list[str] = []
@@ -17,6 +23,10 @@ class ProjectConfig(BaseModel):
     # when a hand-edited skeleton is invalid, so validity is checked separately.
     skeleton: Any = None
     schema_version: int = 0
+    # An inference-only project: the pre-trained family it runs (``pretrained_families``).
+    # Absent for a regular project. An inference-only project has no Labeler and no
+    # training, and can't be turned into a regular one.
+    pretrained: str | None = None
 
 
 class ProjectPaths(BaseModel):

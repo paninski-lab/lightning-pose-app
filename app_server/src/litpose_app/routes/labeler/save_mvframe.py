@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from litpose_app import deps
 from litpose_app.datatypes import Project
 from litpose_app.deps import ProjectInfoGetter
+from litpose_app.inference_only import reject_inference_only
 from litpose_app.project_cache import drop_file_check, relative_data_path
 from litpose_app.utils.file_transaction import replace_files
 from litpose_app.utils.fix_empty_first_row import fix_empty_first_row
@@ -81,6 +82,7 @@ async def save_mvframe(
     """
     async with lock:
         project: Project = project_info_getter(request.projectKey)
+        reject_inference_only(project, "has no labels")
         await run_in_threadpool(_save_mvframe_sync, request, project.paths.data_dir)
 
 

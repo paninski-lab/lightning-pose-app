@@ -80,14 +80,18 @@
               delete
             </button>
           </div>
-          <div class="tooltip" data-tip="Rename">
-            <button
-              class="btn btn-circle btn-ghost btn-primary btn-sm material-icons"
-              (click)="handleModelInlineActionRename($event, m)"
-            >
-              edit
-            </button>
-          </div>
+          <!-- A pre-trained model's folder is named for the published model. -->
+          @if (!u.isPretrained) {
+            <div class="tooltip" data-tip="Rename">
+              <button
+                class="btn btn-circle btn-ghost btn-primary btn-sm material-icons"
+                [attr.aria-label]="'Rename ' + m.model_relative_path"
+                (click)="handleModelInlineActionRename($event, m)"
+              >
+                edit
+              </button>
+            </div>
+          }
         </td>
         <td>{{ u.type | modelType }}</td>
         <td>{{ u.createdAt | date }}</td>

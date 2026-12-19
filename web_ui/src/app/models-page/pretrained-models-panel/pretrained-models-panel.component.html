@@ -1,0 +1,138 @@
+@let f = family();
+@let l = listing();
+<section
+  class="card bg-base-200 mx-4 mb-2"
+  aria-labelledby="pretrained-heading"
+>
+  <div class="card-body p-4 gap-2">
+    @if (!l) {
+      <p class="flex items-center gap-2 text-sm" aria-busy="true">
+        <span class="loading loading-spinner loading-sm"></span>
+        Asking Lightning Pose about its pre-trained models…
+      </p>
+    } @else if (!f) {
+      <p class="text-sm text-error" role="alert">
+        This version of the app doesn't know this project's pre-trained model.
+        Update Lightning Pose App.
+      </p>
+    } @else {
+      <h2 id="pretrained-heading" class="card-title text-base">
+        Pre-trained models · {{ f.title }}
+        <a
+          class="link text-xs font-normal opacity-70"
+          [href]="f.license_url"
+          target="_blank"
+          rel="noopener noreferrer"
+          >{{ f.license_name }}</a
+        >
+      </h2>
+      @if (!l.available) {
+        <p class="text-sm text-warning" role="alert">
+          @if (l.error) {
+            Could not ask Lightning Pose about its pre-trained models:
+            {{ l.error }}
+          } @else {
+            The installed Lightning Pose has no pre-trained models. Update
+            Lightning Pose to 2.5.0 or later.
+          }
+        </p>
+      }
+      @if (!f.license_accepted) {
+        <label class="flex gap-2 items-start text-sm cursor-pointer">
+          <input
+            type="checkbox"
+            class="checkbox checkbox-sm mt-0.5"
+            aria-label="Accept the licence"
+            [checked]="licenseChecked()"
+            (change)="licenseChecked.set(!licenseChecked())"
+          />
+          <span>
+            I accept the {{ f.license_name }} licence of {{ f.title }}
+            (non-commercial use).
+            @if (needsLicenseHere()) {
+              Inference skips these models until it is accepted on this
+              computer.
+            }
+          </span>
+        </label>
+      }
+      <ul class="flex flex-col gap-2">
+        @for (size of f.sizes; track size.name) {
+          <li
+            class="flex gap-3 items-start bg-base-100 rounded-box p-3"
+            [attr.data-testid]="'pretrained-size-' + size.name"
+          >
+            <div class="grow">
+              <div class="flex items-center gap-2 flex-wrap">
+                <b>{{ size.label }}</b>
+                <span class="text-sm opacity-70">{{ size.size_mb }} MB</span>
+                @if (size.in_project) {
+                  <span class="badge badge-sm badge-soft badge-success"
+                    >In project</span
+                  >
+                }
+                @if (size.downloading) {
+                  <span class="badge badge-sm badge-ghost gap-1">
+                    <span class="loading loading-spinner loading-xs"></span>
+                    Downloading
+                  </span>
+                } @else if (size.in_project && !size.downloaded) {
+                  <span class="badge badge-sm badge-ghost">Not downloaded</span>
+                }
+              </div>
+              <p class="text-xs opacity-70">{{ size.note }}</p>
+              @if (l.available && !size.offered) {
+                <p class="text-xs text-warning" role="status">
+                  The installed Lightning Pose doesn't publish this model.
+                  Update Lightning Pose.
+                </p>
+              }
+              @if (size.error) {
+                <p class="text-xs text-error" role="alert">{{ size.error }}</p>
+              }
+            </div>
+            @if (!size.in_project) {
+              <button
+                class="btn btn-sm btn-soft btn-primary"
+                [attr.aria-label]="'Add ' + f.title + ' ' + size.label"
+                [disabled]="
+                  !l.available ||
+                  !size.offered ||
+                  !licenseOk() ||
+                  busy() !== null
+                "
+                (click)="add(size)"
+              >
+                Add
+              </button>
+            } @else if (!f.license_accepted) {
+              <button
+                class="btn btn-sm btn-soft btn-primary"
+                [disabled]="!licenseChecked() || busy() !== null"
+                (click)="confirmLicense(size)"
+              >
+                Confirm licence
+              </button>
+            } @else if (!size.downloaded && !size.downloading) {
+              <button
+                class="btn btn-sm btn-soft"
+                [attr.aria-label]="'Download ' + f.title + ' ' + size.label"
+                [disabled]="!l.available || busy() !== null"
+                (click)="download(size)"
+              >
+                @if (size.error) {
+                  Try again
+                } @else {
+                  Download
+                }
+              </button>
+            }
+          </li>
+        }
+      </ul>
+      @if (actionError()) {
+        <p class="text-sm text-error" role="alert">{{ actionError() }}</p>
+      }
+    }
+  </div>
+</section>

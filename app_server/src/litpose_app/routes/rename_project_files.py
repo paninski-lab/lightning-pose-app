@@ -22,6 +22,7 @@ from litpose_app.calibration_paths import (
 )
 from litpose_app.datatypes import Project
 from litpose_app.deps import ProjectInfoGetter
+from litpose_app.inference_only import reject_inference_only
 from litpose_app.project_cache import drop_file_check, relative_data_path
 from litpose_app.routes.rglob import _rglob
 from litpose_app.routes.validate_files import (
@@ -649,6 +650,7 @@ def import_label_file(
 ) -> ImportedFileResponse:
     """Copy a server CSV onto the data-directory root. Does not move the source."""
     project = project_info_getter(request.projectKey)
+    reject_inference_only(project, "has no label files")
     src = _server_csv(request.serverPath)
     dest = _new_label_path(project.paths.data_dir, src.name)
     with src.open("rb") as inp:
@@ -664,6 +666,7 @@ def import_label_upload(
 ) -> ImportedFileResponse:
     """Upload a local CSV onto the data-directory root."""
     project = project_info_getter(projectKey)
+    reject_inference_only(project, "has no label files")
     filename = Path(file.filename or "").name
     dest = _new_label_path(project.paths.data_dir, filename)
     _copy_into_new_file(dest, file.file)
@@ -781,6 +784,7 @@ def import_model_directory(
 ) -> ImportedFileResponse:
     """Copy a server directory to model_dir/<folder name>. Does not move the source."""
     project = project_info_getter(request.projectKey)
+    reject_inference_only(project, "holds only its pre-trained models")
     src = _server_directory(request.serverPath)
     dest = _new_model_dir(project.paths.model_dir, src.name, src)
     try:
@@ -800,6 +804,7 @@ def import_model_upload(
 ) -> ImportedFileResponse:
     """Upload a local model folder into model_dir/<folder name>."""
     project = project_info_getter(projectKey)
+    reject_inference_only(project, "holds only its pre-trained models")
     folder, rels = _model_upload_rels([upload.filename or "" for upload in files])
     dest = _new_model_dir(project.paths.model_dir, folder, None)
     dest.mkdir()

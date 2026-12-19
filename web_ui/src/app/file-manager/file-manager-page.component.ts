@@ -1,4 +1,10 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+} from '@angular/core';
+import { ProjectInfoService } from '../project-info.service';
 import { CalibrationFilesPanelComponent } from './calibration-files-panel.component';
 import { LabelFilesPanelComponent } from './label-files-panel.component';
 import { LabeledDataPanelComponent } from './labeled-data-panel.component';
@@ -26,4 +32,9 @@ import { ProjectVideosComponent } from './project-videos/project-videos.componen
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class FileManagerPageComponent {}
+export class FileManagerPageComponent {
+  private projectInfo = inject(ProjectInfoService);
+  protected inferenceOnly = computed(
+    () => !!this.projectInfo.projectContext()?.projectInfo?.pretrained,
+  );
+}

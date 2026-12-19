@@ -121,7 +121,7 @@ def test_a_run_starts_from_the_frames_given(client, data_dir, monkeypatch, frame
     _model(data_dir, "m1")
     commands: list[list[str]] = []
 
-    def fake_run(task_id: str, cmd: list[str]) -> int:
+    def fake_run(task_id: str, cmd: list[str], cwd: str | None = None) -> int:
         commands.append(cmd)
         return 0
 
@@ -206,7 +206,7 @@ def test_the_device_is_asked_once_per_run(client, data_dir, monkeypatch):
         return "gpu"
 
     monkeypatch.setattr(inference, "server_accelerator", counting)
-    monkeypatch.setattr(inference, "_run_subprocess_with_logging", lambda task_id, cmd: 0)
+    monkeypatch.setattr(inference, "_run_subprocess_with_logging", lambda task_id, cmd, cwd=None: 0)
     _model(data_dir, "m1")
     _model(data_dir, "m2")
     (data_dir / "videos" / "s2.mp4").touch()
@@ -218,3 +218,34 @@ def test_the_device_is_asked_once_per_run(client, data_dir, monkeypatch):
     assert res.status_code == 200, res.text
     inference._futures_by_task[res.json()["taskId"]].result(timeout=10)
     assert len(asked) == 1
+
+
+def test_a_ready_made_vit_model_prefills_32_on_the_gpu(
+    client, data_dir, monkeypatch, override_config, published_model_in_hf_cache
+):
+    from litpose_app.pretrained_model import write_pretrained
+
+    (override_config.LP_SYSTEM_DIR / "accepted_licenses.json").write_text(
+        json.dumps({"cc-by-nc-4.0": {"accepted_at": "2026-12-15T00:00:00"}})
+    )
+    published_model_in_hf_cache("mightymouse-v14-base", "vitb_dinov3")
+    monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
+    write_pretrained(data_dir / "models" / "mightymouse-v14-base", "mightymouse-v14-base")
+    assert _resolve(client, ["mightymouse-v14-base"])["framesAtATime"] == 32
+
+
+def test_a_ready_made_model_not_downloaded_here_yet_still_prefills_32_on_the_gpu(
+    client, data_dir, monkeypatch, override_config, published_model_in_hf_cache
+):
+    """A copied project on a new computer: LP's config.yaml isn't cached, and the server
+    never fetches it; the run would start at 32, so the field must not say 96."""
+    from litpose_app.pretrained_model import write_pretrained
+
+    (override_config.LP_SYSTEM_DIR / "accepted_licenses.json").write_text(
+        json.dumps({"cc-by-nc-4.0": {"accepted_at": "2026-12-15T00:00:00"}})
+    )
+    published_model_in_hf_cache("other", "resnet50")  # nothing cached for Mighty Mouse
+    monkeypatch.setattr(inference, "server_accelerator", lambda: "gpu")
+    for name in ("mightymouse-v14-base", "mightymouse-v14-small"):
+        write_pretrained(data_dir / "models" / name, name)
+        assert _resolve(client, [name])["framesAtATime"] == 32

@@ -17,6 +17,8 @@
   <h3 class="text-xl font-bold mb-4 shrink-0">
     @if (!setupMode()) {
       Project settings
+    } @else if (pretrainedMode()) {
+      Create inference-only project
     } @else {
       Create project
     }
@@ -41,6 +43,130 @@
     </ul>
     <div class="divider divider-vertical"></div>
     <div class="overflow-y-auto w-full">
+      @if (selectedTab() === "pretrained") {
+        <div class="prose px-4 w-full" data-testid="pretrained-tab">
+          <p class="m-0! text-sm">
+            Run a pre-trained model on your videos, with no labeling or
+            training. The project uses the model's keypoints.
+          </p>
+          @if (pretrainedLoading()) {
+            <p class="flex items-center gap-2" aria-busy="true">
+              <span class="loading loading-spinner loading-sm"></span>
+              Asking Lightning Pose which models it publishes…
+            </p>
+          } @else {
+            @if (!pretrainedAvailable()) {
+              <p class="text-error text-sm" role="alert">
+                @if (pretrainedError()) {
+                  Could not ask Lightning Pose about its pre-trained models:
+                  {{ pretrainedError() }}
+                } @else {
+                  The installed Lightning Pose has no pre-trained models. Update
+                  Lightning Pose to 2.5.0 or later.
+                }
+              </p>
+            }
+            <fieldset class="fieldset">
+              <h3 class="text-md">Model</h3>
+              @for (family of families(); track family.id) {
+                <label class="flex gap-2 items-start cursor-pointer">
+                  <input
+                    type="radio"
+                    class="radio radio-sm mt-1"
+                    name="pretrained-family"
+                    [checked]="selectedFamilyId() === family.id"
+                    (change)="selectFamily(family.id)"
+                  />
+                  <span>
+                    <b>{{ family.title }}</b>
+                    <span class="block text-sm opacity-70">{{
+                      family.summary
+                    }}</span>
+                  </span>
+                </label>
+              }
+            </fieldset>
+            @let family = selectedFamily();
+            @if (family) {
+              <fieldset class="fieldset">
+                <h3 class="text-md">Size</h3>
+                @for (size of family.sizes; track size.name) {
+                  <label
+                    class="flex gap-2 items-start"
+                    [class.cursor-pointer]="size.offered"
+                    [class.opacity-50]="!size.offered"
+                  >
+                    <input
+                      type="radio"
+                      class="radio radio-sm mt-1"
+                      name="pretrained-size"
+                      [attr.aria-label]="family.title + ' ' + size.label"
+                      [checked]="selectedSizeName() === size.name"
+                      [disabled]="!size.offered"
+                      (change)="selectedSizeName.set(size.name)"
+                    />
+                    <span>
+                      {{ size.label }} · {{ size.size_mb }} MB
+                      @if (size.downloaded) {
+                        <span class="badge badge-sm badge-ghost"
+                          >Downloaded</span
+                        >
+                      }
+                      <span class="block text-sm opacity-70">{{
+                        size.note
+                      }}</span>
+                      @if (pretrainedAvailable() && !size.offered) {
+                        <span class="block text-sm text-warning" role="status">
+                          The installed Lightning Pose doesn't publish this
+                          model. Update Lightning Pose.
+                        </span>
+                      }
+                    </span>
+                  </label>
+                }
+                <p class="m-0! text-sm opacity-70">
+                  You can add the other size later on the Models page.
+                </p>
+              </fieldset>
+              <fieldset class="fieldset">
+                <h3 class="text-md">Licence</h3>
+                @if (family.license_accepted) {
+                  <p class="m-0! text-sm">
+                    The
+                    <a
+                      [href]="family.license_url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >{{ family.license_name }}</a
+                    >
+                    licence was accepted on this computer.
+                  </p>
+                } @else {
+                  <label class="flex gap-2 items-start cursor-pointer">
+                    <input
+                      type="checkbox"
+                      class="checkbox checkbox-sm mt-1"
+                      data-testid="pretrained-license"
+                      [checked]="licenseChecked()"
+                      (change)="licenseChecked.set(!licenseChecked())"
+                    />
+                    <span class="text-sm">
+                      I accept the
+                      <a
+                        [href]="family.license_url"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        >{{ family.license_name }}</a
+                      >
+                      licence of {{ family.title }} (non-commercial use).
+                    </span>
+                  </label>
+                }
+              </fieldset>
+            }
+          }
+        </div>
+      }
       @if (selectedTab() === "directories") {
         <form [formGroup]="directoriesForm" class="prose px-4">
           <p class="m-0! text-sm">
@@ -77,7 +203,10 @@
             <p class="m-0!">
               The directory will be created if it doesn't exist.
             </p>
-            <app-path-editable [(path)]="dataDirPath" [newDirMode]="setupMode()" />
+            <app-path-editable
+              [(path)]="dataDirPath"
+              [newDirMode]="setupMode()"
+            />
             @if (
               directoriesForm.controls["dataDir"].invalid &&
               directoriesForm.controls["dataDir"].touched
@@ -97,10 +226,18 @@
         <form [formGroup]="keypointsForm" class="prose px-4 w-full">
           <fieldset class="fieldset my-6">
             <h3 class="text-md mt-0!">Keypoint names</h3>
-            <p class="m-0!">
-              Enter the names of the keypoints to label. This is also the
-              labeling order of the keypoints.
-            </p>
+            @if (inferenceOnly()) {
+              <p class="m-0! text-warning" data-testid="keypoints-locked">
+                <span class="material-icons text-sm! align-middle">lock</span>
+                Set by the pre-trained model. Its predictions use these names.
+              </p>
+            }
+            @if (!inferenceOnly()) {
+              <p class="m-0!">
+                Enter the names of the keypoints to label. This is also the
+                labeling order of the keypoints.
+              </p>
+            }
             <textarea
               data-testid="create-project-keypoints"
               class="textarea w-full"
@@ -108,15 +245,20 @@
               formControlName="keypointNames"
               spellcheck="false"
             ></textarea>
-            <p>
-              Parsed:
-              {{
-                parseTextAsList(keypointsForm.controls["keypointNames"].value)
-                  | json
-              }}
-            </p>
+            @if (!inferenceOnly()) {
+              <p>
+                Parsed:
+                {{
+                  parseTextAsList(keypointsForm.controls["keypointNames"].value)
+                    | json
+                }}
+              </p>
+            }
             @if (keypointCaseMessage()) {
-              <p class="text-warning text-sm" data-testid="keypoint-case-message">
+              <p
+                class="text-warning text-sm"
+                data-testid="keypoint-case-message"
+              >
                 {{ keypointCaseMessage() }}
               </p>
             }
@@ -133,6 +275,7 @@
       @if (selectedTab() === "skeleton") {
         <app-project-skeleton
           [keypointNames]="parsedKeypointNames()"
+          [inferenceOnly]="inferenceOnly()"
           [skeleton]="skeletonValue()"
           (skeletonChange)="onSkeletonChange($event)"
         />
@@ -141,34 +284,42 @@
         <form [formGroup]="multiviewForm" class="prose px-4 w-full">
           <fieldset class="fieldset my-6">
             <h3 class="text-md mt-0!">Camera view names</h3>
-            <p class="m-0!">
-              Enter the names of the camera views, or
-              <em>leave blank if this is a single view project.</em>
-            </p>
-            <p class="m-0!">
-              Used to group multiview files. A video is named
-              <code>&lt;session&gt;_&lt;view&gt;.mp4</code>: the view is the
-              part after the last <code>_</code>. Label CSV files and
-              labeled-data folders are grouped the same way.
-            </p>
-            <p class="m-0!">
-              For example, <code>video_01_front.mp4</code> is session
-              <code>video_01</code>, view <code>front</code>. View names can't
-              contain <code>_</code>; use <code>-</code> instead.
-            </p>
-            <textarea
-              class="textarea w-full"
-              [rows]="viewsInitialRows()"
-              [placeholder]="cameraViewPlaceholder"
-              formControlName="views"
-              spellcheck="false"
-            ></textarea>
-            <p>
-              Parsed:
-              {{
-                parseTextAsList(multiviewForm.controls["views"].value) | json
-              }}
-            </p>
+            @if (inferenceOnly()) {
+              <p class="m-0! text-warning" data-testid="views-locked">
+                <span class="material-icons text-sm! align-middle">lock</span>
+                Single view. A pre-trained model reads one camera at a time.
+              </p>
+            }
+            @if (!inferenceOnly()) {
+              <p class="m-0!">
+                Enter the names of the camera views, or
+                <em>leave blank if this is a single view project.</em>
+              </p>
+              <p class="m-0!">
+                Used to group multiview files. A video is named
+                <code>&lt;session&gt;_&lt;view&gt;.mp4</code>: the view is the
+                part after the last <code>_</code>. Label CSV files and
+                labeled-data folders are grouped the same way.
+              </p>
+              <p class="m-0!">
+                For example, <code>video_01_front.mp4</code> is session
+                <code>video_01</code>, view <code>front</code>. View names can't
+                contain <code>_</code>; use <code>-</code> instead.
+              </p>
+              <textarea
+                class="textarea w-full"
+                [rows]="viewsInitialRows()"
+                [placeholder]="cameraViewPlaceholder"
+                formControlName="views"
+                spellcheck="false"
+              ></textarea>
+              <p>
+                Parsed:
+                {{
+                  parseTextAsList(multiviewForm.controls["views"].value) | json
+                }}
+              </p>
+            }
             @if (multiviewForm.controls["views"].hasError("singleView")) {
               <p class="text-error text-xs">
                 A multiview project needs at least two camera views. Leave this
@@ -200,7 +351,9 @@
 
     <div class="flex gap-2">
       <ng-template #backButtonTemplate>
-        <button class="btn btn-soft btn-primary" (click)="handleBackClick()">Back</button>
+        <button class="btn btn-soft btn-primary" (click)="handleBackClick()">
+          Back
+        </button>
       </ng-template>
 
       <ng-template #nextButtonTemplate>
@@ -209,6 +362,7 @@
           class="btn btn-soft btn-primary"
           (click)="handleNextClick()"
           [disabled]="
+            (selectedTab() === 'pretrained' && !isPretrainedTabValid()) ||
             (selectedTab() === 'directories' && !isDirectoriesFormValid()) ||
             (selectedTab() === 'keypoints' && !isKeypointsFormValid()) ||
             (selectedTab() === 'skeleton' && skeletonIssues().length > 0) ||
@@ -227,7 +381,8 @@
           [disabled]="
             (!projectInfoForm.dirty && !skeletonDirty()) ||
             (skeletonDirty() && skeletonIssues().length > 0) ||
-            !isMultiviewFormValid()
+            !isMultiviewFormValid() ||
+            (setupMode() && pretrainedMode() && !isPretrainedTabValid())
           "
         >
           Save

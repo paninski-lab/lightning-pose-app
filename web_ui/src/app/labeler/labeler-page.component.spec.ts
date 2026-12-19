@@ -696,3 +696,80 @@ describe('LabelerPageComponent — Refresh', () => {
     expect(openFrame().views[0].keypoints[0].x).toBe(9);
   });
 });
+
+describe('LabelerPageComponent — inference-only project', () => {
+  it('says the project is inference only, points to Models, and loads no label files', async () => {
+    const loadLabelFiles = jasmine
+      .createSpy('loadLabelFiles')
+      .and.resolveTo(undefined);
+    TestBed.overrideComponent(LabelerPageComponent, {
+      remove: {
+        imports: [
+          ExtractFramesDialogComponent,
+          LabelerCenterPanelComponent,
+          LabelFilePickerComponent,
+          LoadingBarComponent,
+        ],
+      },
+      add: {
+        imports: [
+          StubExtractFramesDialogComponent,
+          StubLabelerCenterPanelComponent,
+          StubLabelFilePickerComponent,
+          StubLoadingBarComponent,
+        ],
+      },
+    });
+    await TestBed.configureTestingModule({
+      imports: [LabelerPageComponent],
+      providers: [
+        provideRouter([]),
+        {
+          provide: ProjectInfoService,
+          useValue: {
+            projectContext: () => ({
+              key: 'mm',
+              projectInfo: { pretrained: 'mightymouse' },
+            }),
+            allViews: signal<string[]>([]),
+            projectInfo: {
+              views: [],
+              data_dir: '',
+              model_dir: '',
+              keypoint_names: [],
+              pretrained: 'mightymouse',
+            },
+          },
+        },
+        {
+          provide: SessionService,
+          useValue: {
+            loadLabelFiles,
+            allLabelFiles: signal<MVLabelFile[]>([]),
+            getDefaultLabelFile: () => null,
+          },
+        },
+        { provide: ToastService, useValue: { showToast: () => {} } },
+        {
+          provide: LabelFileFetcherService,
+          useValue: { loadLabelFileData: () => Promise.resolve([]) },
+        },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(LabelerPageComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('[role="status"]')?.textContent).toContain(
+      'inference only',
+    );
+    const models = Array.from(el.querySelectorAll('a')).find((a) =>
+      a.textContent?.includes('Go to Models'),
+    );
+    expect(models?.getAttribute('href')).toBe('/project/mm/models');
+    expect(el.querySelector('app-label-file-picker')).toBeNull();
+    expect(loadLabelFiles).not.toHaveBeenCalled();
+  });
+});

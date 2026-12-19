@@ -31,6 +31,7 @@ import {
   viewsWithUnderscore,
   viewUnderscoreMessage,
 } from '../utils/session-view';
+import { PretrainedFamily, SessionService } from '../session.service';
 
 @Component({
   selector: 'app-project-settings',
@@ -52,6 +53,8 @@ export class ProjectSettingsComponent implements OnInit {
   doneCreation = output<string>();
   // Update inputs to be signals
   setupMode = input(false);
+  /** With setupMode: create an inference-only project of a pre-trained model. */
+  pretrainedMode = input(false);
   // required for setupMode=false
   projectKey = input<string | null>(null);
 
@@ -63,18 +66,64 @@ export class ProjectSettingsComponent implements OnInit {
   private fb = inject(FormBuilder);
   private cdr = inject(ChangeDetectorRef); // Keep cdr for markAllAsTouched
   private destroyRef = inject(DestroyRef);
+  private sessionService = inject(SessionService);
 
   // Protected instance fields for nested form groups
   protected directoriesForm!: FormGroup;
   protected keypointsForm!: FormGroup;
   protected multiviewForm!: FormGroup;
 
-  protected readonly tabs = computed(() => [
-    { key: 'directories', icon: 'folder', text: 'Local setup' },
-    { key: 'keypoints', icon: 'adjust', text: 'Keypoints' },
-    { key: 'skeleton', icon: 'timeline', text: 'Skeleton' },
-    { key: 'multiview', icon: 'camera_alt', text: 'Multiview' },
-  ]);
+  /**
+   * An inference-only project (created here, or being edited): its keypoints and views come
+   * from the pre-trained model and are locked.
+   */
+  protected inferenceOnly = signal(false);
+  protected readonly tabs = computed(() => {
+    const locked = this.inferenceOnly();
+    const tabs = [
+      { key: 'directories', icon: 'folder', text: 'Local setup' },
+      { key: 'keypoints', icon: locked ? 'lock' : 'adjust', text: 'Keypoints' },
+      { key: 'skeleton', icon: 'timeline', text: 'Skeleton' },
+      {
+        key: 'multiview',
+        icon: locked ? 'lock' : 'camera_alt',
+        text: 'Multiview',
+      },
+    ];
+    if (this.setupMode() && this.pretrainedMode()) {
+      tabs.unshift({
+        key: 'pretrained',
+        icon: 'pets',
+        text: 'Pre-trained model',
+      });
+    }
+    return tabs;
+  });
+
+  // Pre-trained model tab (create, inference only).
+  protected pretrainedLoading = signal(false);
+  protected pretrainedAvailable = signal(true);
+  protected pretrainedError = signal<string | null>(null);
+  protected families = signal<PretrainedFamily[]>([]);
+  protected selectedFamilyId = signal<string | null>(null);
+  protected selectedSizeName = signal<string | null>(null);
+  protected licenseChecked = signal(false);
+  protected selectedFamily = computed(
+    () => this.families().find((f) => f.id === this.selectedFamilyId()) ?? null,
+  );
+  protected selectedSize = computed(
+    () =>
+      this.selectedFamily()?.sizes.find(
+        (s) => s.name === this.selectedSizeName(),
+      ) ?? null,
+  );
+  /** The model can be added: LP publishes it and its licence is confirmed. */
+  protected isPretrainedTabValid = computed(
+    () =>
+      this.pretrainedAvailable() &&
+      !!this.selectedSize()?.offered &&
+      (this.licenseChecked() || !!this.selectedFamily()?.license_accepted),
+  );
   protected parsedKeypointNames = signal<string[]>([]);
   protected parsedViewNames = signal<string[]>([]);
   /** View names with `_`: an error when creating a project, a warning when editing one. */
@@ -122,7 +171,8 @@ export class ProjectSettingsComponent implements OnInit {
           '',
           [
             (control: AbstractControl) => this.rejectSingleCameraView(control),
-            (control: AbstractControl) => this.rejectUnderscoreOnCreate(control),
+            (control: AbstractControl) =>
+              this.rejectUnderscoreOnCreate(control),
           ],
         ],
       }),
@@ -157,6 +207,18 @@ export class ProjectSettingsComponent implements OnInit {
   }
 
   ngOnInit() {
+    if (this.setupMode() && this.pretrainedMode()) {
+      this.inferenceOnly.set(true);
+      this.selectedTab.set('pretrained');
+      this.lockFamilyFields();
+      void this.loadFamilies();
+    } else if (
+      !this.setupMode() &&
+      this.projectInfoService.projectInfo?.pretrained
+    ) {
+      this.inferenceOnly.set(true);
+      this.lockFamilyFields();
+    }
     // Conditionally apply Validators.required to projectKey if in setup mode
     const projectKeyControl = this.directoriesForm.get('projectKey');
     const defaultDataDir =
@@ -232,6 +294,45 @@ export class ProjectSettingsComponent implements OnInit {
     }
   }
 
+  /** Keypoints and views of an inference-only project are its family's: read only here. */
+  private lockFamilyFields() {
+    this.keypointsForm.controls['keypointNames'].disable({ emitEvent: false });
+    this.multiviewForm.controls['views'].disable({ emitEvent: false });
+  }
+
+  private async loadFamilies() {
+    this.pretrainedLoading.set(true);
+    try {
+      const resp = await this.sessionService.listPretrainedFamilies();
+      this.families.set(resp.families);
+      this.pretrainedAvailable.set(resp.available);
+      this.pretrainedError.set(resp.error);
+      const first = resp.families[0];
+      if (first) this.selectFamily(first.id);
+    } finally {
+      this.pretrainedLoading.set(false);
+    }
+  }
+
+  protected selectFamily(familyId: string) {
+    const family = this.families().find((f) => f.id === familyId);
+    if (!family) return;
+    this.selectedFamilyId.set(family.id);
+    // The default size if LP publishes it, else the first it does publish.
+    const size =
+      family.sizes.find((s) => s.is_default && s.offered) ??
+      family.sizes.find((s) => s.offered) ??
+      family.sizes.find((s) => s.is_default) ??
+      family.sizes[0];
+    this.selectedSizeName.set(size?.name ?? null);
+    this.licenseChecked.set(family.license_accepted);
+    this.keypointsForm.controls['keypointNames'].setValue(
+      family.keypoint_names.join('\n'),
+    );
+    this.keypointInitialRows.set(Math.min(family.keypoint_names.length, 12));
+    this.multiviewForm.controls['views'].setValue('');
+  }
+
   /** The session cache can predate project.yaml. Load the skeleton from disk when Settings opens. */
   private async refreshSkeletonFromServer(projectKey: string) {
     try {
@@ -284,11 +385,19 @@ export class ProjectSettingsComponent implements OnInit {
       if (Array.isArray(skeleton) && skeleton.length > 0) {
         created.skeleton = skeleton;
       }
+      const size = this.pretrainedMode() ? this.selectedSize() : null;
+      if (this.pretrainedMode()) {
+        if (!size || !this.isPretrainedTabValid()) return;
+        created.views = [];
+        created.keypoint_names = this.selectedFamily()!.keypoint_names;
+      }
       await this.projectInfoService.createNewProject({
         projectKey: key,
         data_dir: dataDir,
         model_dir: modelDir ?? undefined,
         projectInfo: created,
+        pretrainedModel: size?.name,
+        acceptLicense: size ? this.licenseChecked() : undefined,
       });
     } else {
       // Edit mode
@@ -416,6 +525,10 @@ export class ProjectSettingsComponent implements OnInit {
     let currentFormGroup: FormGroup | undefined;
 
     switch (currentTabKey) {
+      case 'pretrained':
+        if (!this.isPretrainedTabValid()) return;
+        this.selectedTab.set(this.tabs()[this.selectedTabIndex() + 1]!.key);
+        return;
       case 'directories':
         currentFormGroup = this.directoriesForm;
         break;
@@ -434,7 +547,7 @@ export class ProjectSettingsComponent implements OnInit {
         return;
     }
 
-    if (currentFormGroup && currentFormGroup.valid) {
+    if (currentFormGroup && !currentFormGroup.invalid) {
       if (this.selectedTabIndex() === this.tabs().length - 1)
         throw new Error('Should not display next button on last tab');
       this.selectedTab.set(this.tabs()[this.selectedTabIndex() + 1]!.key);
@@ -451,11 +564,13 @@ export class ProjectSettingsComponent implements OnInit {
     return this.directoriesForm.valid;
   }
 
+  // `!invalid`, not `valid`: a group whose controls are all disabled (an inference-only
+  // project's locked keypoints and views) is DISABLED, which is neither.
   protected isKeypointsFormValid(): boolean {
-    return this.keypointsForm.valid;
+    return !this.keypointsForm.invalid;
   }
 
   protected isMultiviewFormValid(): boolean {
-    return this.multiviewForm.valid;
+    return !this.multiviewForm.invalid;
   }
 }

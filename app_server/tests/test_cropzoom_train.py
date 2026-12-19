@@ -109,6 +109,8 @@ def _chain(tmp_path: Path, monkeypatch, predict_exit: int = 0, first_row=(100, 1
         return np.array([[46, 56, 128, 128], [246, 256, 128, 128]])
 
     monkeypatch.setattr(cropzoom_train.subprocess, "call", call)
+    # The command as found on PATH or beside this Python: plain "litpose" here.
+    monkeypatch.setattr(cropzoom_train, "litpose_executable", lambda: "litpose")
     monkeypatch.setattr(lp_boxes, "training_boxes", boxes)
     ret = cropzoom_train.run(pose, det)
     return ret, calls, pose, det, stage_args

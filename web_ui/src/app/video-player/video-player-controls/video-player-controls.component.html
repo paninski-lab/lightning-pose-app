@@ -162,10 +162,12 @@
             <th>- / =</th>
             <td>Slower / faster</td>
           </tr>
-          <tr>
-            <th>a</th>
-            <td>Add current frame</td>
-          </tr>
+          @if (canExtractFrames()) {
+            <tr>
+              <th>a</th>
+              <td>Add current frame</td>
+            </tr>
+          }
         </tbody>
       </table>
     </div>

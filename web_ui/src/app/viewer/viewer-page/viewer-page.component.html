@@ -79,6 +79,7 @@
       <app-viewer-center-panel
         class="block h-full min-w-0 z-30"
         [sessionKey]="_sessionKey()"
+        [canExtractFrames]="!inferenceOnly()"
         (extractFrame)="onExtractFrameShortcut()"
       ></app-viewer-center-panel>
     </as-split-area>
@@ -439,6 +440,8 @@
             </div>
           </div>
 
+          <!-- An inference-only project has no labeling queue. -->
+          @if (!inferenceOnly()) {
           <div class="panel m-4">
             <div>
               <!-- panel header -->
@@ -469,6 +472,7 @@
               ></app-label-file-picker>
             </div>
           </div>
+          }
       </div>
     </as-split-area>
   </as-split>

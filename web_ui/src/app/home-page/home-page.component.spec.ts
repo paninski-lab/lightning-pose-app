@@ -43,7 +43,7 @@ describe('HomePageComponent', () => {
   let fixture: ComponentFixture<HomePageComponent>;
   let el: HTMLElement;
 
-  function setUp() {
+  function setUp(list: ListProjectItem[] = projects) {
     TestBed.configureTestingModule({
       imports: [HomePageComponent],
       providers: [
@@ -53,7 +53,7 @@ describe('HomePageComponent', () => {
         {
           provide: ProjectInfoService,
           useValue: {
-            projects: signal(projects),
+            projects: signal(list),
             fetchProjects: jasmine.createSpy('fetchProjects'),
           },
         },
@@ -146,5 +146,44 @@ describe('HomePageComponent', () => {
     expect(
       el.querySelectorAll('button[aria-label="Project options"]').length,
     ).toBe(2);
+  });
+
+  it('New Project offers an inference-only project, which opens the create dialog for it', () => {
+    setUp();
+    const entry = Array.from(el.querySelectorAll('a')).find((a) =>
+      a.textContent?.includes('Inference only (pre-trained model)'),
+    );
+    expect(entry).toBeDefined();
+    expect(entry!.getAttribute('href')).toContain('createProject=pretrained');
+  });
+
+  it('an inference-only project card names its model and has no Labels count', () => {
+    setUp([
+      {
+        project_key: 'mm',
+        data_dir: '/data/mm',
+        model_dir: '/data/mm/models',
+        stats: {
+          session_count: 2,
+          label_file_count: 0,
+          label_files_stats: [],
+          labeled_frames_count: null,
+          keypoint_names: ['nose_tip'],
+          view_names: [],
+          model_count: 1,
+          pretrained: 'mightymouse',
+          pretrained_title: 'Mighty Mouse',
+        },
+      },
+      projects[0],
+    ]);
+    const badge = card('mm').querySelector(
+      '[data-testid="inference-only-badge"]',
+    );
+    expect(badge?.textContent).toContain('Mighty Mouse');
+    expect(statTitles('mm')).toEqual(['Sessions', 'Models']);
+    expect(
+      card('mouse').querySelector('[data-testid="inference-only-badge"]'),
+    ).toBeNull();
   });
 });

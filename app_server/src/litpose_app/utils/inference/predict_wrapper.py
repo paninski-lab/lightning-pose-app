@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 
+from litpose_app.utils.litpose_cli import litpose_executable
 from litpose_app.utils.predict_batch import (
     automatic_batch_size,
     cached_batch_size,
@@ -65,13 +66,19 @@ def main() -> None:
 
     # The model dir is the first positional litpose argument; the cache is per model.
     model_dir_path = next((arg for arg in litpose_args if not arg.startswith("-")), None)
+    # A folder given relative to where the wrapper runs (by hand) is a folder, not a
+    # published name: make it absolute for the batch-size cache. LP gets the args as given.
+    if model_dir_path and os.path.isdir(model_dir_path):
+        model_dir_path = os.path.abspath(model_dir_path)
     detector_dir = detector_arg(litpose_args)
     accelerator = args.accelerator or detect_accelerator()
 
     if args.initial_batch_size is not None:
         batch_size = args.initial_batch_size
     else:
-        batch_size = automatic_batch_size(accelerator, model_dir_path or "", detector_dir)
+        batch_size = automatic_batch_size(
+            accelerator, model_dir_path or "", detector_dir, fetch_published=True
+        )
         if accelerator != "gpu":
             print(f"--- No CUDA GPU: starting with batch size {batch_size} ---")
         elif model_dir_path and cached_batch_size(accelerator, model_dir_path) == batch_size:
@@ -83,7 +90,7 @@ def main() -> None:
             fake_path = os.path.join(os.path.dirname(__file__), "fake_predict.py")
             cmd = [sys.executable, fake_path]
         else:
-            cmd = ["litpose", "predict"]
+            cmd = [litpose_executable(), "predict"]
 
         # Add litpose-specific arguments
         cmd.extend(litpose_args)

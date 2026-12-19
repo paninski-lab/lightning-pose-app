@@ -26,6 +26,7 @@ import yaml
 
 from litpose_app import cropzoom, lp_boxes
 from litpose_app.routes.models import TrainStatus
+from litpose_app.utils.litpose_cli import litpose_executable
 
 TRAIN_OVERRIDES = ["eval.predict_vids_after_training=false"]  # no cropped videos
 WORK_DIR = "detector_preds"  # in the pose model: label snapshot, detector predictions, boxes
@@ -90,7 +91,7 @@ def run(model_dir: Path, det_dir: Path) -> int:
     preds_dir = work / "image_preds" / csv.name
 
     predict = [
-        "litpose", "predict", str(det_dir), str(snapshot), "--output-dir", str(work),
+        litpose_executable(), "predict", str(det_dir), str(snapshot), "--output-dir", str(work),
         "--overwrite", "--skip_viz",
     ]
     if (ret := _run(predict, model_dir)) != 0:
@@ -102,11 +103,11 @@ def run(model_dir: Path, det_dir: Path) -> int:
         write_boxes(preds_dir, snapshot, data_dir, cz)
     except Exception as e:
         return _fail(model_dir, f"Crop and zoom: could not write the training boxes: {e}")
-    crop = ["litpose", "crop", str(det_dir), str(snapshot), "--bbox_dir", str(preds_dir)]
+    crop = [litpose_executable(), "crop", str(det_dir), str(snapshot), "--bbox_dir", str(preds_dir)]
     if (ret := _run(crop, model_dir)) != 0:
         return _fail(model_dir, f"Crop and zoom: litpose crop exited {ret}.")
     train = [
-        "litpose", "train", str(model_dir / "config.yaml"), "--output_dir", str(model_dir),
+        litpose_executable(), "train", str(model_dir / "config.yaml"), "--output_dir", str(model_dir),
         "--detector_model", str(det_dir), "--overrides", *TRAIN_OVERRIDES,
     ]
     return _run(train, model_dir)
