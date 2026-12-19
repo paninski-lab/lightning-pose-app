@@ -31,11 +31,20 @@ describe('ProjectHomePageComponent', () => {
   const card = (el: HTMLElement, label: string) =>
     el.querySelector(`[aria-label="${label}"]`) as HTMLElement | null;
 
+  const cardLabels = (el: HTMLElement) =>
+    Array.from(el.querySelectorAll('.card')).map((c) =>
+      c.getAttribute('aria-label'),
+    );
+
   it('an inference-only project has Import videos in place of the Labeler', () => {
     const fixture = render('mightymouse');
     const el: HTMLElement = fixture.nativeElement;
-    expect(card(el, 'Labeler')).toBeNull();
-    expect(card(el, 'Models')).not.toBeNull();
+    expect(cardLabels(el)).toEqual([
+      'Project settings',
+      'Import videos',
+      'Models',
+      'Viewer',
+    ]);
     expect(el.querySelector('app-session-import')).toBeNull();
 
     card(el, 'Import videos')!.click();
@@ -43,9 +52,41 @@ describe('ProjectHomePageComponent', () => {
     expect(el.querySelector('app-session-import')).not.toBeNull();
   });
 
-  it('a regular project keeps the Labeler and has no Import videos card', () => {
-    const el: HTMLElement = render(null).nativeElement;
-    expect(card(el, 'Labeler')).not.toBeNull();
-    expect(card(el, 'Import videos')).toBeNull();
+  it('a regular project has the Labeler and Import videos, which opens the video import', () => {
+    const fixture = render(null);
+    const el: HTMLElement = fixture.nativeElement;
+    expect(cardLabels(el)).toEqual([
+      'Project settings',
+      'Labeler',
+      'Import videos',
+      'Models',
+      'Viewer',
+    ]);
+    expect(el.querySelector('app-session-import')).toBeNull();
+
+    card(el, 'Import videos')!.click();
+    fixture.detectChanges();
+    expect(el.querySelector('app-session-import')).not.toBeNull();
   });
+
+  for (const [kind, pretrained] of [
+    ['an inference-only', 'mightymouse'],
+    ['a regular', null],
+  ] as const) {
+    it(`in ${kind} project, Import videos has its own picture, the same size as the other cards`, () => {
+      const el: HTMLElement = render(pretrained).nativeElement;
+      const importImg = card(el, 'Import videos')!.querySelector('img')!;
+      expect(importImg.getAttribute('src')).toBe(
+        '/static/project_home_card_import_videos.svg',
+      );
+      expect(importImg.alt).not.toBe('');
+      for (const img of Array.from(el.querySelectorAll('.card img'))) {
+        expect(img.getAttribute('width')).toBe(importImg.getAttribute('width'));
+        expect(img.getAttribute('height')).toBe(
+          importImg.getAttribute('height'),
+        );
+        expect(img.className).toBe(importImg.className);
+      }
+    });
+  }
 });
