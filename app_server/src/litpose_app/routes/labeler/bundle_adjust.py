@@ -8,6 +8,7 @@ import tempfile
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -197,13 +198,10 @@ def save_calibration_for_session(
 
 def dump_as_string(cg: CameraGroup) -> str:
     """Serialize a CameraGroup to a TOML string via a temporary file."""
-    with tempfile.NamedTemporaryFile(
-            mode="w+", suffix=".toml"
-    ) as f:
-        cg.dump(f.name)
-        # Move cursor back to the start
-        f.seek(0)
-        return f.read()
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "calibration.toml"
+        cg.dump(str(path))
+        return path.read_text()
 
 
 def get_is_of_current_session(sessionKey: str) -> Callable[[str], bool]:
