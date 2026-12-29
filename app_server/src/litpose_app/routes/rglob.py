@@ -24,7 +24,7 @@ class RGlobRequest(BaseModel):
 class RGlobResponseEntry(BaseModel):
     """Metadata for one entry returned by the rglob endpoint."""
 
-    path: Path
+    path: str
 
     # Present only if request had stat=True or noDirs=True
     type: str | None
@@ -92,7 +92,7 @@ def _rglob(
             continue
         entry_relative_path = r.relative_to(base_path)
         d = {
-            "path": entry_relative_path,
+            "path": entry_relative_path.as_posix(),
             "type": "dir" if is_dir else "file" if is_dir == False else None,  # noqa: E712
             "size": stat_info.st_size if stat_info else None,
             # Note: st_birthtime is more reliable for creation time on some systems
